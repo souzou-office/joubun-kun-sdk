@@ -42,15 +42,30 @@ async function main() {
   const delIds = [];
   for (const e of Object.values(manifest.laws)) for (const id of e.vectors.delete || []) if (delIds.length < 100) delIds.push(id);
   const upPick = upIds.filter((_, i) => i % Math.max(1, Math.ceil(upIds.length / 40)) === 0);
-  if (upPick.length) {
-    const found = new Set((await vz.getByIds(upPick)).map((v) => v.id));
-    for (const id of upPick) if (!found.has(id)) mismatches.push({ kind: 'vector_missing', id });
+  const delPick = delIds.slice(0, 40);
+  // Vectorize は書き込みを後から順に処理するので、08 の直後は消したものがまだ見える・足したものがまだ見えないことがある
+  // （2026-11-29 run 46208684442: delete の 2 分後に 29 本とも残って見え、ここで落ちて反映中の印が残った）。
+  // ベクトルの食い違いだけは、無くなるまで VERIFY_VEC_WAIT_MS（既定 15 分）待って見直す。R2 の食い違いは待たない
+  const waitMs = Number(process.env.VERIFY_VEC_WAIT_MS || (vz.fakeFile ? 0 : 15 * 60 * 1000));
+  const pollMs = Number(process.env.VERIFY_VEC_POLL_MS || 30 * 1000);
+  const t0 = Date.now();
+  let vecMismatches;
+  for (;;) {
+    vecMismatches = [];
+    if (upPick.length) {
+      const found = new Set((await vz.getByIds(upPick)).map((v) => v.id));
+      for (const id of upPick) if (!found.has(id)) vecMismatches.push({ kind: 'vector_missing', id });
+    }
+    if (delPick.length) {
+      const found = (await vz.getByIds(delPick)).map((v) => v.id);
+      for (const id of found) vecMismatches.push({ kind: 'vector_not_deleted', id });
+    }
+    if (!vecMismatches.length || CONFIG.dryRun || Date.now() - t0 >= waitMs) break;
+    log(`ベクトルの食い違い ${vecMismatches.length} 件（索引の処理待ちの見込み）。${Math.round(pollMs / 1000)} 秒後に見直す（経過 ${Math.round((Date.now() - t0) / 1000)} 秒・上限 ${Math.round(waitMs / 1000)} 秒）`);
+    await new Promise((r) => setTimeout(r, pollMs));
   }
-  if (delIds.length) {
-    const found = (await vz.getByIds(delIds.slice(0, 40))).map((v) => v.id);
-    for (const id of found) mismatches.push({ kind: 'vector_not_deleted', id });
-  }
-  const out = { verified_at: new Date().toISOString(), laws_sampled: pick.length, files_checked: checked.length, vectors_checked: upPick.length + Math.min(delIds.length, 40), mismatches, dryRun: CONFIG.dryRun };
+  mismatches.push(...vecMismatches);
+  const out = { verified_at: new Date().toISOString(), laws_sampled: pick.length, files_checked: checked.length, vectors_checked: upPick.length + delPick.length, waited_ms: Date.now() - t0, mismatches, dryRun: CONFIG.dryRun };
   writeJson(statePath('verify.json'), out, true);
   log(`検証: 法令 ${pick.length} / ファイル ${checked.length} / ベクトル ${out.vectors_checked} → 不一致 ${mismatches.length}`);
   if (mismatches.length && !CONFIG.dryRun) { log(JSON.stringify(mismatches.slice(0, 10), null, 2)); process.exit(1); }

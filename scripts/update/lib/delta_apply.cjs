@@ -339,10 +339,19 @@ function makeApplier(cfg) {
       }
       if (E('TEST_FAIL_APPLY_AT', '') === 'verify') throw new Error('（確かめ用）読み戻しの検証で止めた');
       if (writeVecs.length || a.del.length) {
+        const t0 = Date.now();
         if (await waitMark(vec, myMark)) {
-          const sample = writeVecs.slice(0, 3);
-          const g = new Map((await vec.getByIds([...sample.map((v) => v.id), ...a.del.slice(0, 3).map((v) => v.id)])).map((v) => [v.id, v]));
-          const bad = [...sample.filter((v) => !sameVector(g.get(v.id), v)).map((v) => v.id), ...a.del.slice(0, 3).filter((v) => g.has(v.id)).map((v) => v.id)];
+          // 印のベクトル（upsert）が処理し終えても、その前の delete がまだ見えることがある（2026-12-09 別表 run 48204463698:
+          // 消した 3 本が残って見えて落ち、印が残った・#642。法令の週次の #582 と同じ）。食い違いが無くなるまで VEC_WAIT_MS まで見直す
+          const sample = writeVecs.slice(0, 3), delSample = a.del.slice(0, 3);
+          let bad;
+          for (;;) {
+            const g = new Map((await vec.getByIds([...sample.map((v) => v.id), ...delSample.map((v) => v.id)])).map((v) => [v.id, v]));
+            bad = [...sample.filter((v) => !sameVector(g.get(v.id), v)).map((v) => v.id), ...delSample.filter((v) => g.has(v.id)).map((v) => v.id)];
+            if (!bad.length || vec.fakeFile || Date.now() - t0 >= VEC_WAIT_MS()) break;
+            log(`検証: ベクトルの食い違い ${bad.length} 本（索引の処理待ちの見込み）。${Math.round(VEC_POLL_MS() / 1000)} 秒後に見直す`);
+            await new Promise((r) => setTimeout(r, VEC_POLL_MS()));
+          }
           if (bad.length) throw new Error(`検証: 索引が処理し終えたのに、書いたベクトルと合わない（${bad.join(', ')}）。印を残した。${restoreHint(rid)}`);
         } else log(`※ 検証: Vectorize がまだ書き込みを処理し終えていない（${Math.round(VEC_WAIT_MS() / 60000)} 分待った）。ベクトルの読み戻しは飛ばした（翌日の全体チェックでベクトル検索を見る）`);
       }

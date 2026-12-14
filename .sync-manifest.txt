@@ -60,8 +60,10 @@ scripts/hanrei/03_parse.cjs
 scripts/hanrei/04_build_indexes.cjs
 scripts/hanrei/06_embed.cjs
 scripts/hanrei/07_build_upload_r2.cjs
+scripts/hanrei/check_citation_graph.cjs
 scripts/hanrei/check_citations.cjs
 scripts/hanrei/check_teigi.cjs
+scripts/hanrei/citation_graph.cjs
 scripts/hanrei/lib_common.cjs
 scripts/hanrei/lib_list_rows.cjs
 scripts/hanrei/weekly/check_weekly.cjs

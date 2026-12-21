@@ -177,10 +177,10 @@
 
 1. **新しい判例**（判例の週次 `scripts/hanrei/weekly/run.cjs`）: 新しい判例の引用を付け直しの表で引き、判決の結びの決まり文句・刑訴法411条の決まった言い回しを見分けて `decideShow` で載せる（`lineage_v1/policy/old_to_current.json` が読めなければ止める）。判決文の全文（作業フォルダの 02 の出力）を `hanrei_v2/fulltext/{id}.json` に置き、本文から読むものは全文で読む。
 2. **条番号の無い新しい判例**（`scripts/lineage/nonum_cases.cjs`・`update_hanrei.yml` の nonum ジョブ・判例の週次の後）: 引用を 1 つも読めず、判決文に「法令名＋第○条」の形も無い新しい判例を、週次が待ち行列 R2 `update_state/lineage_nonum_queue.json` に入れる。nonum ジョブが、判決文なし・最高裁の「上告理由に当たらない」型の決定を除き、論点の文（判示事項・要旨。無ければ理由の冒頭 1,500 字・条番号は伏せる）→ 本番の `/api/select`（`flags.jevNarrowOpus: 0`）の候補 → 判決の全文を Jev に 1 回渡して 0.7 以上（how: Jev）→ 決まらなければ条例の判決を除き Opus 5.5 が候補から 3 本まで（how: Opus・理由つき。候補の外の条は辞書で法令名を引き `/api/articles` で今の条があるものだけ）を決め、`lineage_v1/policy/nonum_final.json` と hanrei_v2 の currefs・links に足す（退避 `update_state/hanrei_v2_backup/nonum-{run}/`・判例の週次と同じ作業中の印）。費用は 1 件 ¥3〜¥12、1 週の上限は vars `NONUM_WEEK_JPY`（既定 ¥1,500）。溢れた分は待ち行列に残して次の週。
-3. **改正で条が丸ごと書き換えられたとき**（`scripts/lineage/judge_cases.cjs`・`update_lineage.yml`・月に 1 回）: 作り直しの後に `enqueue` が、今の系譜の書き換えの出来事（`rewritesOf`）を R2 の前の表の `rewrites` と比べて新しく付いた今の条 X を出し、(a) 系譜で X に載せていたのに書き換えで載らなくなった引用、(b) Jev の受け皿・判例ごとの Opus の判断・条番号の無い判例の判断した条で X に載せていて、判断の日（asof）がその出来事より前のもの、を待ち行列 R2 `update_state/lineage_judge_queue.json` に入れる。`run` が 1 件ごとに「判決の判断・論理が今の X にも通用するか」を問い方を変えて 2 回 Opus 5.5 に聞き（判決のときの条文は、e-Gov の一番古い版（多くは 2016〜2017 年）までの判決と旧法は系譜の控え（下）、それより後は e-Gov の版）、両方が X を選んだときだけ載せる（`lost_judge.json`・`lost_judge2.json` に asof つき。条番号の無い判例は、選ばなければ `nonum_final.json` の decided から外す）。1 回 $5（`JUDGE_RUN_USD`）・月 $20（`JUDGE_MONTH_USD`）まで。溢れた分は翌月。判断したものがあれば付け直しをもう一度流してから書く。
+3. **改正で条が丸ごと書き換えられたとき**（`scripts/lineage/judge_cases.cjs`・`update_lineage.yml`・法令の反映の後）: 作り直しの後に `enqueue` が、今の系譜の書き換えの出来事（`rewritesOf`）を R2 の前の表の `rewrites` と比べて新しく付いた今の条 X を出し、(a) 系譜で X に載せていたのに書き換えで載らなくなった引用、(b) Jev の受け皿・判例ごとの Opus の判断・条番号の無い判例の判断した条で X に載せていて、判断の日（asof）がその出来事より前のもの、を待ち行列 R2 `update_state/lineage_judge_queue.json` に入れる。`run` が 1 件ごとに「判決の判断・論理が今の X にも通用するか」を問い方を変えて 2 回 Opus 5.5 に聞き（判決のときの条文は、e-Gov の一番古い版（多くは 2016〜2017 年）までの判決と旧法は系譜の控え（下）、それより後は e-Gov の版）、両方が X を選んだときだけ載せる（`lost_judge.json`・`lost_judge2.json` に asof つき。条番号の無い判例は、選ばなければ `nonum_final.json` の decided から外す）。1 回 $5（`JUDGE_RUN_USD`）・月 $20（`JUDGE_MONTH_USD`）まで。溢れた分は翌月。判断したものがあれば付け直しをもう一度流してから書く。
 - **判例の逆引きの 301 件目から**（`lib/links_more.cjs`・2026-10-18）: `hanrei_v2/links/` は条ごとに上位 300 件のまま、300 件を超える条だけ残りを `hanrei_v2/links_more/{法令ID}/{条キー}.json` に置く（全件の作り直しが作る・300 件以下になった条は件数 0 の続きで上書き）。判例の週次（`weekly/run.cjs`）と条番号の無い判例（`nonum_cases.cjs`）は、上位と続きと足す判例を合わせて並べ直し（`mergeTop`）、上位 300 件から押し出された判例を続きに移す。上告審の結果の印も続きの中の判例に付け直す。条文ページは `/law/{法令ID}/{条}/hanrei/{N}` で 300 件ずつ出す（docs/law_pages.md）。
-4. 月に 1 回の作り直しは Actions に判決文の全文が無いので、`relink_hanrei.cjs build --fulltext-r2` が R2 `hanrei_v2/fulltext/` から読む（結びの見分け・改正前や「旧」の読み取りを全文で続ける）。
-5. 法令の週次（`update_laws.yml`）は条文を毎週変えるが、系譜と表は月に 1 回なので、書き換えから判断し直しまで最長 1 か月ずれる（その間は書き換え前の判定で載る）。
+4. 法令の反映の後の作り直しは Actions に判決文の全文が無いので、`relink_hanrei.cjs build --fulltext-r2` が R2 `hanrei_v2/fulltext/` から読む（結びの見分け・改正前や「旧」の読み取りを全文で続ける）。
+5. 法令の週次（`update_laws.yml`）が反映し終えると、その `lineage-after-apply` ジョブが `update_lineage.yml` を流す（2026-12-20 オーナー。それまでは月に 1 回で、条番号のずれ・書き換えから付け直しまで最長 1 か月ずれていた。種苗法施行令 第五条の新設で旧第五条の判例が新しい第五条に出かけた件）。反映から付け直しまでの数時間は前の付け直しのまま載る。
 
 ## 判決文の全文（2026-10-17・切れた判例の取り直し）
 
@@ -253,10 +253,10 @@ MCP の get_hanrei は、判決ごとに「引用条文の注記」（付け直�
 
 2026-10-15 の結果: 26 組（旧教育基本法・旧会社更生法・旧所得税法（昭和22年）・旧非訟事件手続法・旧関税法・旧法人税法・旧都市計画法・旧酒税法・旧国税徴収法・旧銀行法・旧統計法・旧商標法・旧特許法・旧著作権法 など）。拾えなかったもの: 会社法（前は商法の会社の規定＝手で書いた組）・信託法（旧信託法は廃止ではなく題名が変わった）・保険法（前は商法の保険の規定）・銀行法以外のいくつか（`relink_auto.json` の skipped）。
 
-## 判例の週次・月に 1 回の作り直し
+## 判例の週次・法令の反映の後の作り直し
 
 - **判例の週次**（`scripts/hanrei/weekly/run.cjs`）: `hanrei_v2/index.json` があるときだけ、新しい判例の引用を付け直しの表（R2 `lineage_v1/tables/`）で引き、`hanrei_v2` の currefs・links・index にも足す（hanrei_v1 は今までどおり）。条文ページに載せるかは上の `decideShow`（`lineage_v1/policy/old_to_current.json` が読めなければ止める）。新しい判例の lawRefs は `03_parse.cjs` が before を持つ。表が読めなければ止める。退避と戻しは今の週次の仕組みのまま（manifest のファイルに hanrei_v2 も入る）。
-- **月に 1 回の作り直し**（`.github/workflows/update_lineage.yml`・毎月 2 日 09:13 JST）: R2 の `lineage_v1/` を取り（`relink_hanrei.cjs pull`）、今の法令の系譜に e-Gov の新しい版を足し（`monthly.py`）、新しい書き換えを Jev で判定し（本番の Worker・1 回 2,000 組まで）、表を作り直し、判例の全件を R2 から読んで付け直し、**中身の変わったファイルだけ**退避してから書く（`relink_hanrei.cjs upload --changed-only`。退避は `update_state/hanrei_v2_backup/{run}/`）。付け直した引用の数が 5% を超えて変わった・判例の件数が R2 と違う（週次が間に入った）・判例の週次の作業中の印がある、のどれかなら書かずに止めて Issue（ラベル lineage-update）。判例の週次と同じ concurrency で同時に書かない。R2 に `lineage_v1/tables/index.json` が無い月は何もしない。
+- **法令の反映の後の作り直し**（`.github/workflows/update_lineage.yml`・法令の週次が反映し終えたら `update_laws.yml` の `lineage-after-apply` が流す。2026-12-19 までは毎月 2 日 09:13 JST の定期）: R2 の `lineage_v1/` を取り（`relink_hanrei.cjs pull`）、今の法令の系譜に e-Gov の新しい版を足し（`monthly.py`）、新しい書き換えを Jev で判定し（本番の Worker・1 回 2,000 組まで）、表を作り直し、判例の全件を R2 から読んで付け直し、**中身の変わったファイルだけ**退避してから書く（`relink_hanrei.cjs upload --changed-only`。退避は `update_state/hanrei_v2_backup/{run}/`）。付け直した引用の数が 5% を超えて変わった・判例の件数が R2 と違う（週次が間に入った）・判例の週次の作業中の印がある、のどれかなら書かずに止めて Issue（ラベル lineage-update）。判例の週次と同じ concurrency で同時に書かない。R2 に `lineage_v1/tables/index.json` が無い月は何もしない。
 - 旧法と、名古屋大学のデータからの組み立て（`build.py`）は PC だけ（`LINEAGE_DATA` に材料がある PC）。系譜の対象の法令を足すときは PC で `build.py` → `judge_rewrites.py` → `tables.py` → `relink_hanrei.cjs build --cases-r2` → `upload`。
 
 ## 本番への入れ方（オーナーの OK をもらってから）

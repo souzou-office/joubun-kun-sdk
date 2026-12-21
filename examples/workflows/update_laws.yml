@@ -181,6 +181,7 @@ jobs:
           || (github.event_name == 'workflow_dispatch' && github.event.inputs.mode == 'apply')) }}
     outputs:
       health_code: ${{ steps.health.outputs.code }}
+      applied: ${{ steps.apply.outcome }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
@@ -468,6 +469,19 @@ jobs:
           mkdir -p "$UPDATE_STATE_DIR"
           node scripts/update/check_embed_drift.cjs --n 20 | tee /tmp/drift.txt
           { echo '## 埋め込みのずれ検査'; echo; echo '```'; cat /tmp/drift.txt; echo '```'; echo; echo '```json'; cat "$UPDATE_STATE_DIR/embed_drift.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  # 反映したら条の系譜の作り直し（判例の紐付けの付け直し・update_lineage.yml）を続けて流す（2026-12-20 オーナー）。
+  # 判例は通達と違って相手が条番号を直さないので、改正で条がずれたらこちらで付け直す。月に 1 回の定期は止め、法令を反映した回だけ流す
+  lineage-after-apply:
+    needs: [apply]
+    if: ${{ !cancelled() && needs.apply.outputs.applied == 'success' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: 条の系譜の作り直しを流す（main のコード）
+        run: gh api -X POST "repos/${{ github.repository }}/actions/workflows/update_lineage.yml/dispatches" -f ref=main
 
   # 本番チェックの結果を知らせる（Issue ラベル health-check。docs/health_check.md）
   health-notify-apply:

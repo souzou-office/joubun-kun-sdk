@@ -83,10 +83,16 @@ function resolveRef(ref, jd, table) {
     return p[3].map(([l, a, c]) => ({ lawId: l, art: a, how: p[2], from: from(fl, ver), conf: c, ...(prev ? { prev: true } : {}), ...nz }));
   };
   if (!jd) return [{ lawId, art, how: 'unverified', from: from(lawId, null), conf: null, notes: [{ k: 'unverified' }] }];
-  // 政令・省令・勅令で e-Gov の一番古い版より前の判決: 系譜では引けない。今の同じ番号に付けたまま、その後の改正の回数を注記する
+  // e-Gov の版だけで系譜を作った法令（政令・省令・勅令と名古屋大学のデータに無い法律）で、e-Gov の一番古い版（since）より前の判決:
+  //   判決のときの版は無いので、一番古い版の同じ番号の規定を判決が引いた規定とみなし、そこから今の条まで追う（2026-12-21。
+  //   前は今の同じ番号に付けたままで、種苗法施行令の旧 5 条（農業を営む者・令和 4 年に削除）の判例が今の 5 条（優先審査）に付いていた）。
+  //   一番古い版にその番号の条が無ければ、判決の後・その版より前に削られた規定なので外す。判決の後の改正の回数は注記に残す
   if (T.egov_only && T.since && jd < T.since) {
     const n = (T.amend_dates || []).filter((x) => x > jd).length;
-    return [{ lawId, art, how: 'nolineage', from: from(lawId, jd), conf: null, ...(n ? { notes: [{ k: 'ord', n }] } : {}) }];
+    const ord = n ? [{ k: 'ord', n }] : [];
+    const p0 = findPeriod(T.arts && T.arts[art], T.since);
+    if (p0) return out(p0, lawId, T.since).map((c) => ({ ...c, ...(ord.length ? { notes: [...(c.notes || []), ...ord] } : {}) }));
+    return [{ lawId: null, art: null, how: 'gone', from: from(lawId, jd), conf: null, ...(ord.length ? { notes: ord } : {}) }];
   }
   // 旧法の名前で引いた引用（有限会社法・借地法・旧刑訴法など）: 判決日の旧法の表
   if (T.old_law) {

@@ -37,6 +37,15 @@ const T = {
     law_id: 'SHOHO', title: '商法', born: '1899-06-16', acts: {},
     arts: { 266: [['1899-06-16', '2006-05-01', 'moved', [['KAISHA', '423', 0.7]]]] },
   },
+  // 政令（e-Gov の版だけ・2017-04-01 から）: 2022 年に 5（農業を営む者）を削り 6 → 5、2026 年に 5（優先審査）を入れて 5 → 6（種苗法施行令）
+  REI: {
+    law_id: 'REI', title: '種苗法施行令', egov_only: true, since: '2017-04-01', amend_dates: ['2010-03-01', '2022-04-01'], acts: {},
+    arts: {
+      4: [['2017-04-01', null, 'same', [['REI', '4', 1]]]],
+      5: [['2017-04-01', '2022-04-01', 'gone', []], ['2022-04-01', '2026-12-01', 'renum', [['REI', '6', 1]]], ['2026-12-01', null, 'same', [['REI', '5', 1]]]],
+      6: [['2017-04-01', '2022-04-01', 'renum', [['REI', '6', 1]]], ['2022-04-01', '2026-12-01', 'gone', []], ['2026-12-01', null, 'same', [['REI', '6', 1]]]],
+    },
+  },
 };
 const table = (id) => T[id] || null;
 const one = (ref, jd) => C.resolveRef(ref, jd, table);
@@ -72,6 +81,17 @@ r = one({ lawId: 'NEWMINSO', art: '500' }, '1970-01-01');
 check('旧法の条 → ほかの法令の受け皿（民事執行法）', r[0].how === 'old' && r[0].lawId === 'EXEC', r);
 r = one({ lawId: 'KENPO', art: '14' }, '1990-01-01');
 check('系譜の無い法令は今の同じ番号のまま（nolineage）', r[0].how === 'nolineage' && r[0].lawId === 'KENPO' && r[0].art === '14', r);
+r = one({ lawId: 'REI', art: '5' }, '2009-02-27');
+check('e-Gov の一番古い版より前の判決: 一番古い版の同じ番号の規定から追う（削られた → 外す・改正の回数を注記）', r.length === 1 && r[0].how === 'gone' && r[0].lawId === null
+  && (r[0].notes || []).some((x) => x.k === 'ord' && x.n === 2), r);
+r = one({ lawId: 'REI', art: '6' }, '2009-02-27');
+check('e-Gov の一番古い版より前の判決: 番号が動いた規定は今の条へ', r[0].how === 'renum' && r[0].art === '6' && r[0].from.ver === '2017-04-01', r);
+r = one({ lawId: 'REI', art: '4' }, '2009-02-27');
+check('e-Gov の一番古い版より前の判決: 動いていなければ同じ番号', r[0].how === 'same' && r[0].art === '4' && (r[0].notes || []).some((x) => x.k === 'ord'), r);
+r = one({ lawId: 'REI', art: '9' }, '2009-02-27');
+check('e-Gov の一番古い版にその番号の条が無い → 外す', r[0].how === 'gone', r);
+r = one({ lawId: 'REI', art: '5' }, '2023-01-01');
+check('e-Gov の版より後の判決は今までどおり判決日の版（旧 6 条 → 今の 6 条）', r[0].how === 'renum' && r[0].art === '6', r);
 r = one({ lawId: 'MINPO', art: '415' }, null);
 check('判決日の無い判例は確かめずに残す', r[0].how === 'unverified', r);
 

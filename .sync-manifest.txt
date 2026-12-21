@@ -68,6 +68,7 @@ scripts/hanrei/lib_common.cjs
 scripts/hanrei/lib_list_rows.cjs
 scripts/hanrei/weekly/check_weekly.cjs
 scripts/hanrei/weekly/run.cjs
+scripts/lineage/add_laws.py
 scripts/lineage/auto_old.py
 scripts/lineage/build.py
 scripts/lineage/cases_refs.cjs

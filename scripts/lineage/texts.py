@@ -96,6 +96,9 @@ def specs():
         pe = parse_egov_id(d)
         if not pe or pe[2] != 'AC':
             continue
+        rp = os.path.join(S.DATA, 'out', d, 'report.json')
+        if os.path.exists(rp) and json.load(open(rp, encoding='utf-8')).get('egov_only'):
+            continue   # 名古屋大学のデータに無い法律（e-Gov の版だけの系譜。2026-12-21 から）は控えを作らない
         out.append((d, None, None))
     return out
 

@@ -5,6 +5,7 @@
 //        --changed-only  R2 と中身が同じファイルは書かない（月に 1 回の作り直し）
 //        --max-change R  付け直した（同じ番号・系譜なしでない）引用の数が R2 の hanrei_v2/index.json から R（既定 0.05）を超えて変わったら書かずに止める
 //        --dry           書くものを数えるだけ
+//   node scripts/lineage/relink_hanrei.cjs missing   判例の載っている法令（R2 の hanrei_v2/links/ の一覧）のうち系譜の無いもの → $LINEAGE_DATA/out/missing.json（読むだけ。add_laws.py が作る）
 //   node scripts/lineage/relink_hanrei.cjs pull      R2 の lineage_v1/（系譜・Jev の控え・受け皿・表・載せる条件の材料）を $LINEAGE_DATA/out に取る（月に 1 回の作り直しの最初）
 //
 // 入力（build）:
@@ -404,6 +405,21 @@ async function pull() {
   log(`取った: ${n} ファイル → ${DATA}`);
 }
 
+// 判例の載っている法令のうち、系譜（手元の out/{法令ID}/lineage.json）も表も無いもの（2026-12-21）。pull の後に流す。
+//   法律・政令・勅令・省令だけ（憲法・規則・条例などは対象にしない）。add_laws.py が e-Gov の版だけで系譜を作る
+const MISSING_RE = /^\d{3}(?:AC|CO|IO)\d{10}$|^\d{3}M\d{11}$/;
+async function missing() {
+  const { R2 } = require('../update/lib/r2.cjs');
+  const r2 = new R2();
+  const live = liveLinksPrefix();
+  const ids = (await r2.list(`${live}/links/`)).map((o) => o.key.slice(`${live}/links/`.length).replace(/\.json$/, '')).filter((id) => MISSING_RE.test(id));
+  const idxPath = path.join(DATA, 'out', 'tables', 'index.json');
+  const idx = fs.existsSync(idxPath) ? readJson(idxPath) : {};
+  const out = ids.filter((id) => !idx[id] && !fs.existsSync(path.join(DATA, 'out', id, 'lineage.json'))).sort();
+  writeJson(path.join(DATA, 'out', 'missing.json'), out);
+  log(`判例の載っている法令 ${ids.length}・系譜の無いもの ${out.length} → ${path.join(DATA, 'out', 'missing.json')}`);
+}
+
 function liveLinksPrefix() {
   const toml = fs.readFileSync(path.join(REPO, 'wrangler.toml'), 'utf8');
   const m = toml.match(/^HANREI_LINKS_PREFIX\s*=\s*"([^"]+)"/m);
@@ -411,7 +427,7 @@ function liveLinksPrefix() {
 }
 
 if (require.main === module) {
-  (mode === 'upload' ? upload() : mode === 'pull' ? pull() : build()).catch((e) => { console.error(String(e && e.message || e)); process.exit(1); });
+  (mode === 'upload' ? upload() : mode === 'pull' ? pull() : mode === 'missing' ? missing() : build()).catch((e) => { console.error(String(e && e.message || e)); process.exit(1); });
 }
 
-module.exports = { loadTables };
+module.exports = { loadTables, MISSING_RE };

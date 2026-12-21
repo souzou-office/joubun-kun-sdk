@@ -177,5 +177,30 @@ check('月次: e-Gov の版だけの法令（政令など）の egov_only を残
 J2 = monthly.merged_json({'asof': '2020-01-01', 'acts': [{'law': 'a'}], 'extra': 1}, {'lineage': {}}, [], [])
 check('月次: Lineage が持たない欄（extra）も残す・e-Gov の版だけでない法令に amend_dates を足さない', J2.get('extra') == 1 and 'amend_dates' not in J2 and J2['acts'] == [{'law': 'a'}])
 
+# ---------------------------------------------------------------- 省令の ID と公布の書き方（2026-12-21・e-Gov の版だけの系譜を省令にも作る）
+from lib.kansuji import parse_egov_id     # noqa: E402
+from lib.sources import parse_announcement   # noqa: E402
+check('法令 ID: 省令は下 3 桁が番号・法律は今までどおり', parse_egov_id('322M40000100023') == (3, 22, 'M', 23)
+      and parse_egov_id('323AC0000000131') == (3, 23, 'AC', 131) and parse_egov_id('326AC0100000219') == (3, 26, 'AC', 219)
+      and parse_egov_id('321CONSTITUTION') is None)
+_a = parse_announcement('昭和22年8月30日厚生省令第23号')
+check('公布: 省令も読む（種類は省令の名前）', _a and _a['num'] == 23 and _a['year'] == 22 and _a['kind'] == '厚生省令' and _a['date'] == '1947-08-30')
+check('公布: 法律・政令は今までどおり', parse_announcement('平成16年12月1日法律第147号')['kind'] == '法律' and parse_announcement('令和8年7月1日政令第361号')['num'] == 361)
+
+# 日本法令索引の照合: 同じ年・番号でも種類・省庁が違えば採らない・2 つに決まらなければ採らない（2026-12-21・GPT レビュー #702）
+from lib import sources as _S   # noqa: E402
+_orig = (_S.ndl_search, _S.ndl_search_all)
+_rows = [{'law_id': 'N-HO', 'announcement': '（昭和22年8月30日法律第23号）'}, {'law_id': 'N-OKURA', 'announcement': '（昭和22年8月30日大蔵省令第23号）'},
+         {'law_id': 'N-KOSEI', 'announcement': '（昭和22年8月30日厚生省令第23号）'}, {'law_id': 'N-SEI', 'announcement': '（昭和22年8月30日政令第23号）'}]
+_S.ndl_search = lambda t, div='1': list(_rows)
+_S.ndl_search_all = lambda t, pages=5: list(_rows)
+check('索引: 省令は法令番号の省庁まで合わせる', _S.ndl_find_law('322M40000100023', 't', law_num='昭和二十二年厚生省令第二十三号')[0] == 'N-KOSEI')
+check('索引: 法律・政令は種類を合わせる（同じ年・番号の省令を採らない）', _S.ndl_find_law('322AC0000000023', 't')[0] == 'N-HO'
+      and _S.ndl_find_law('322CO0000000023', 't')[0] == 'N-SEI')
+check('索引: 省庁が分からない省令は採らない', _S.ndl_find_law('322M40000100023', 't', law_num='（不明）')[0] is None)
+_rows.append({'law_id': 'N-KOSEI2', 'announcement': '（昭和22年8月30日厚生省令第23号）'})
+check('索引: 1 つに決まらなければ採らない', _S.ndl_find_law('322M40000100023', 't', law_num='昭和二十二年厚生省令第二十三号')[0] is None)
+_S.ndl_search, _S.ndl_search_all = _orig
+
 print('\n' + ('すべて通った' if not fails else f'{len(fails)} 件 失敗: ' + ' / '.join(fails)))
 sys.exit(1 if fails else 0)

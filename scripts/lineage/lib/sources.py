@@ -113,8 +113,8 @@ def ndl_history(ndl_id):
 
 
 def parse_announcement(s):
-    """「平成16年12月1日法律第147号」→ {'era','year','num','date','kind'}"""
-    m = re.match(r'^(明治|大正|昭和|平成|令和)(元|\d+)年(\d+)月(\d+)日(法律|勅令|政令|太政官布告)第(\d+)号', s or '')
+    """「平成16年12月1日法律第147号」「昭和22年8月30日厚生省令第23号」→ {'era','year','num','date','kind'}"""
+    m = re.match(r'^(明治|大正|昭和|平成|令和)(元|\d+)年(\d+)月(\d+)日(法律|勅令|政令|太政官布告|[^\d第]{1,12}(?:省令|府令))第(\d+)号', s or '')
     if not m:
         return None
     era = ERA[m.group(1)]
@@ -123,16 +123,31 @@ def parse_announcement(s):
             'date': f'{ERA_BASE[era] + y}-{int(m.group(3)):02d}-{int(m.group(4)):02d}'}
 
 
-def ndl_find_law(law_id, title):
-    """e-Gov の法令 ID と題名 → 日本法令索引の法令 ID（公布の年と番号が合うもの）"""
+NDL_KIND = {'AC': '法律', 'CO': '政令', 'IO': '勅令'}
+
+
+def ndl_find_law(law_id, title, law_num=None):
+    """e-Gov の法令 ID と題名 → 日本法令索引の法令 ID（公布の年・番号・種類が合うもの。1 つに決まらなければ採らない）
+    省令（M）は番号が省庁ごとなので、e-Gov の法令番号（law_num「昭和二十二年厚生省令第二十三号」）の省庁まで合わせる。law_num が無ければ e-Gov から引く"""
     era, year, kind, num = parse_egov_id(law_id)
-    # 1 ページ目に無ければ続きのページも（昭和22年の所得税法など）。政令・勅令は種類を問わずに引く
+    want = NDL_KIND.get(kind)
+    if kind == 'M':
+        m = re.search(r'年(.+?)第', law_num or egov_law_num(law_id) or '')
+        want = m.group(1) if m else None
+    if not want:
+        return None, None
+    # 1 ページ目に無ければ続きのページも（昭和22年の所得税法など）。政令・勅令・省令は種類を問わずに引いてから種類で絞る
     searches = (ndl_search, ndl_search_all) if kind == 'AC' else ((lambda t: ndl_search(t, div='')),)
     for search in searches:
+        hits = {}
         for d in search(title):
             a = parse_announcement((d.get('announcement') or '').strip('（）'))
-            if a and a['era'] == era and a['year'] == year and a['num'] == num:
-                return d['law_id'], d
+            if a and a['era'] == era and a['year'] == year and a['num'] == num and a['kind'] == want:
+                hits.setdefault(d['law_id'], d)
+        if len(hits) == 1:
+            return next(iter(hits.items()))
+        if len(hits) > 1:   # 同じ年・番号・種類の法令が 2 つ以上（ふつうは無い）: どれか決められないので採らない
+            return None, None
     return None, None
 
 
@@ -147,6 +162,16 @@ def egov_revisions(law_id, refresh=False):
         os.remove(path)
     b = _cached(path, lambda: _get(f'{EGOV}/law_revisions/{law_id}', 'egov', 0.5))
     return json.loads(b).get('revisions') or []
+
+
+def egov_law_num(law_id):
+    """e-Gov の法令番号（漢数字。「昭和二十二年厚生省令第二十三号」）。改正履歴の控えの law_info から"""
+    path = os.path.join(DATA, 'egov', 'revisions', f'{law_id}.json')
+    try:
+        b = _cached(path, lambda: _get(f'{EGOV}/law_revisions/{law_id}', 'egov', 0.5))
+        return (json.loads(b).get('law_info') or {}).get('law_num')
+    except Exception:
+        return None
 
 
 def egov_xml_asof(law_id, asof):

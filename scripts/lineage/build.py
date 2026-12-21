@@ -294,6 +294,9 @@ def build_egov_only(law_id, title):
     out_dir = os.path.join(S.DATA, 'out', law_id)
     os.makedirs(out_dir, exist_ok=True)
     stages, _, revs = egov_stages(law_id)
+    if not title or title == law_id:   # 台帳の写しが無い（Actions で新しく足す法令）: e-Gov の今の版の題名（日本法令索引を題名で引くため）
+        cur = [r for r in revs if r.get('current_revision_status') == 'CurrentEnforced' and r.get('law_title')]
+        title = (cur or [r for r in revs if r.get('law_title')] or [{'law_title': law_id}])[-1]['law_title']
     first = first_nonempty(revs)
     if not first:
         return {'law_id': law_id, 'title': title, 'error': 'e-Gov の版が取れない'}

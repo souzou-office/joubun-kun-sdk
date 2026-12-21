@@ -1,5 +1,6 @@
 # 条を丸ごと書き換えた所（「…を次のように改める」）だけ、新旧の条文を Jev で「同じ事柄を定めた規定か」判定する
 #   python -I -X utf8 scripts/lineage/judge_rewrites.py <法令ID>...
+#   python -I -X utf8 scripts/lineage/judge_rewrites.py --unjudged   まだ聞いていない組の残っている法令の全部（新しく系譜を作った法令の続き）
 #   環境変数: JEV_URL（Worker の origin）・JEV_KEY（バイパスキー）。Jev の 1 日の上限（vars JEV_DAILY_USD）は本番と共用なので、
 #   1 回の実行で MAX_ITEMS（既定 4000 組 ≒ $0.12）までにする。結果は out/{法令ID}/jev_pairs.json に控え、呼び直さない。
 #   条文の本文（公開の法令）だけを送る。利用者の入力は送らない。
@@ -36,6 +37,22 @@ def call(items):
                                           'user-agent': 'joubun-kun-lineage/1'})
     with urllib.request.urlopen(req, timeout=300) as r:
         return json.loads(r.read())
+
+
+def pending(law_id):
+    """まだ Jev に聞いていない組の数（--unjudged）"""
+    d = os.path.join(S.DATA, 'out', law_id)
+    L = json.load(open(os.path.join(d, 'lineage.json'), encoding='utf-8'))
+    cache_p = os.path.join(d, 'jev_pairs.json')
+    cache = json.load(open(cache_p, encoding='utf-8')) if os.path.exists(cache_p) else {}
+    n = 0
+    for rv in L.get('reviews') or []:
+        cands = rv['cands'][:TOP]
+        same = [c for c in rv['cands'] if c['old'] == rv['new_num']]
+        if same and same[0] not in cands:
+            cands.append(same[0])
+        n += sum(1 for c in cands if pair_id(law_id, rv, c) not in cache)
+    return n
 
 
 def judge(law_id, budget):
@@ -78,7 +95,12 @@ def judge(law_id, budget):
 
 if __name__ == '__main__':
     left = MAX_ITEMS
-    for lid in sys.argv[1:]:
+    ids = sys.argv[1:]
+    if ids == ['--unjudged']:   # まだ聞いていない組の残っている法令の全部（新しく足した法令の続き・2026-12-21）
+        root = os.path.join(S.DATA, 'out')
+        ids = [d for d in sorted(os.listdir(root)) if os.path.exists(os.path.join(root, d, 'lineage.json')) and pending(d)]
+        print(f'まだ聞いていない組のある法令: {len(ids)}', flush=True)
+    for lid in ids:
         n, tok = judge(lid, left)
         left -= n
         print(json.dumps({'law_id': lid, 'judged': n, 'input_tokens': tok, 'usd': round(tok * 0.042 / 1e6, 4)}), flush=True)

@@ -74,7 +74,9 @@ def parse_egov_id(law_id):
     下 7 桁を番号にする"""
     m = re.fullmatch(r'(\d)(\d\d)([A-Z]{2})(\d{10})', law_id)
     if not m:
-        return None
+        # 省令・府令など（'322M40000100023' 昭和22年厚生省令第23号）: M の後の 8 桁が出した省庁、下 3 桁が番号（2026-12-21）
+        m = re.fullmatch(r'(\d)(\d\d)M(\d{8})(\d{3})', law_id)
+        return (int(m.group(1)), int(m.group(2)), 'M', int(m.group(4))) if m else None
     return int(m.group(1)), int(m.group(2)), m.group(3), int(m.group(4)[3:])
 
 

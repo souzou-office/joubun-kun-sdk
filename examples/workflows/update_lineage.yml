@@ -65,6 +65,11 @@ jobs:
         id: pull
         run: |
           if node scripts/lineage/relink_hanrei.cjs pull; then echo "ok=1" >> "$GITHUB_OUTPUT"; else echo "ok=0" >> "$GITHUB_OUTPUT"; fi
+      - name: 判例の載っている法令で系譜の無いもの（省令・名古屋大学のデータに無い法律など）に e-Gov の版だけで系譜を作る
+        if: steps.pull.outputs.ok == '1'
+        run: |
+          node scripts/lineage/relink_hanrei.cjs missing
+          python -I -X utf8 scripts/lineage/add_laws.py
       - name: 系譜に e-Gov の新しい版を足す
         if: steps.pull.outputs.ok == '1'
         run: python -I -X utf8 scripts/lineage/monthly.py
@@ -74,9 +79,12 @@ jobs:
           JEV_URL: ${{ vars.JEV_WORKER_URL || 'https://{あなたの Worker}.workers.dev' }}
           JEV_KEY: ${{ secrets.QA_BYPASS_KEY }}
           MAX_ITEMS: '2000'
+          ADDED_MAX_ITEMS: '4000'   # 約 $0.12・Jev の 1 日の上限（本番と共用）の内
         run: |
           ids=$(python -I -X utf8 -c "import json,os; print(' '.join(r['law_id'] for r in json.load(open(os.path.join(os.environ['LINEAGE_DATA'],'out','monthly.json'))) if r.get('new_reviews')))")
           if [ -n "$ids" ]; then python -I -X utf8 scripts/lineage/judge_rewrites.py $ids; else echo "判定する書き換えは無い"; fi
+          # まだ聞いていない組（新しく系譜を作った法令など）を 1 回 ADDED_MAX_ITEMS 組まで。残りは次の回に続きから
+          MAX_ITEMS="${ADDED_MAX_ITEMS}" python -I -X utf8 scripts/lineage/judge_rewrites.py --unjudged
       - name: 付け直しの表と全件の付け直し
         if: steps.pull.outputs.ok == '1'
         run: |

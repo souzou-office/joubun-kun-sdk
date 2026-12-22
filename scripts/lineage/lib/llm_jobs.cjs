@@ -84,9 +84,11 @@ function makeApi({ url, key, fetchImpl = fetch, ua = 'joubun-kun-lineage-jobs/1.
       cands.forEach((c, i) => { scores[`${c.law}|${c.art}`] = ans[`a${i}`] ? ans[`a${i}`].noul : null; });
       return { scores, usd: ((res.usage && res.usage.input_tokens) || 0) * JEV_IN / 1e6 };
     },
-    // Opus 5.5（本番の Worker の内部とバイパスキーだけ）
+    // Opus 5.6（本番の Worker の内部とバイパスキーだけ）
     async opus(system, content, maxTokens = 1500) {
-      const res = await post('/api/chat', { model: 'opus-5-5', effort: 'low', maxTokens, system, messages: [{ role: 'user', content }] });
+      const res = await post('/api/chat', { model: 'opus-5-6', effort: 'low', maxTokens, system, messages: [{ role: 'user', content }] });
+      // Worker が古く 'opus-5-6' を知らないと、エラーなしで Sonnet が答える。判断を Sonnet の答えで書かないよう止める
+      if (res.model && !String(res.model).startsWith('claude-opus')) throw new Error(`/api/chat が Opus で答えていない（${res.model}）。Worker を配り直す`);
       const u = res.usage || {};
       const input = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
       return { text: ((res.content || []).find((c) => c.type === 'text') || {}).text || '', usd: (input * OPUS_IN + (u.output_tokens || 0) * OPUS_OUT) / 1e6 };

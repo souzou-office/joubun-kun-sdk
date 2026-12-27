@@ -7,9 +7,12 @@
 // enqueue: 今の系譜（$LINEAGE_DATA/out/{法令ID}/lineage.json）から作った書き換えの出来事（lib/currefs.cjs の rewritesOf）を、R2 の前の表
 //   （lineage_v1/tables/{法令ID}.json の rewrites）と比べ、新しく付いた出来事のある今の条 X を出す。手元の作り直し（out/hanrei_v2/currefs_*）で
 //   (a) 系譜で X に載せていたのに書き換えで載らなくなった引用（hide: rewrite・判決の版がその出来事より前）、(b) Jev の受け皿・判例ごとの Opus の判断・
-//   条番号の無い判例の判断した条で X に載せていて、その判断の日（asof）がその出来事より前のもの を R2 update_state/lineage_judge_queue.json に入れる。
+//   条番号の無い判例の判断した条で X に載せていて、その判断の日（asof）がその出来事より前のもの、(c) 判決のときの条が改正で別の規定に差し替え・削除され
+//   （how: gone・hide: gone）どこにも載らず、まだ Opus の判断が無い引用で、同じ改正・同じ日にできた・書き直された今の条（受け継いだ先の候補）があるもの
+//   （2026-12-27。旧プロ責法4条（開示請求）→ 今の5条 など）を R2 update_state/lineage_judge_queue.json に入れる。
 // run: 1 件ごとに「判決の判断・論理が今の条 X にも通用するか」を、問い方を変えて 2 回聞く（共有ノートの judge_lost.cjs の 1 回目・2 回目と同じ問い）。
-//   両方が X を選んだときだけ載せる（lost_judge.json・lost_judge2.json に asof つきで書く＝decideShow がその条に載せる）。条番号の無い判例の分は、
+//   両方が X を選んだときだけ載せる（lost_judge.json・lost_judge2.json に asof つきで書く＝decideShow がその条に載せる）。(c) は候補を判決のときの条文と
+//   字の近い順に GONE_CANDS 本まで並べて「判決の規律を今受け継いでいる条」を選ばせ、2 回とも選んだ条だけ載せる。条番号の無い判例の分は、
 //   両方が選ばなければ nonum_final.json の decided から X を外す。費用は 1 回 $5（vars JUDGE_RUN_USD）・月 $20（JUDGE_MONTH_USD）まで。溢れた分は翌月へ。
 //   R2 update_state/lineage_judge_budget/{月}.json で数える（Jev の 1 日の上限とは別の財布）。
 // 書いた材料は、続けて流す relink_hanrei.cjs build → upload が R2 lineage_v1/policy/ と hanrei_v2/ に入れる。ログには件数・判例 ID・費用だけ
@@ -24,6 +27,8 @@ const REPO = path.join(__dirname, '..', '..');
 const DATA = process.env.LINEAGE_DATA || path.join(REPO, 'lineage_data');
 const QUEUE = 'update_state/lineage_judge_queue.json';
 const ITEM_MAX_USD = 0.08;   // 1 件（2 回）の費用の見込みの上限
+const GONE_CANDS = 3;        // (c) Opus に見せる受け継いだ先の候補の数（判決のときの条文と字の近い順）
+const GONE_TARGETS_MAX = 400; // (c) 同じ改正でできた・書き直された今の条がこれより多い引用は待ち行列に入れず保留（候補を切り捨てて並べると本当の後継を落とすため）
 // 判断の日（材料の asof が無いもの）: 旧法の受け皿の判定と判例ごとの Opus の判断は 2026-10-16、条番号の無い判例の判断した条は 2026-10-17
 const ASOF_DEFAULT = { jev: '2026-10-16', opus: '2026-10-16', nonum: '2026-10-17' };
 
@@ -55,11 +60,25 @@ function findQueueItems(oldTables, lineages, currefs, policy) {
     }
   }
   const items = {};
-  if (!fresh.size) return { fresh, items };
+  const held = {};   // 入れずに保留した数（gone_many: 候補が GONE_TARGETS_MAX より多い）
   const P = policy || {};
+  const succMemo = new Map();
   for (const [cid, refs] of currefs) {
     for (const c of refs || []) {
       const fr = c.from || {};
+      // (c) 改正で別の規定に差し替え・削除されてどこにも載らない（まだ Opus の判断が無い）
+      if (c.how === 'gone' && c.hide === 'gone' && fr.lawId && fr.art) {
+        const key = `${cid}|${fr.lawId}|${fr.art}`;
+        if (P.judge && P.judge[key] !== undefined) continue;
+        const rep = (Array.isArray(c.notes) ? c.notes : []).find((n) => n && n.k === 'replaced');
+        if (!rep || !rep.d) continue;
+        const sk = `${fr.lawId}|${rep.d}|${rep.law || ''}`;
+        if (!succMemo.has(sk)) succMemo.set(sk, successorsOf(lineages.get(fr.lawId), fr.lawId, rep.d, rep.law));
+        const targets = succMemo.get(sk);
+        if (targets.length > GONE_TARGETS_MAX) { held.gone_many = (held.gone_many || 0) + 1; continue; }
+        if (targets.length) items[key] = { cid, kind: 'gone', from: fr, targets, event: [rep.d, rep.law || ''] };
+        continue;
+      }
       // (a) 系譜で載せていたのに書き換えで載らなくなった
       if (c.hide === 'rewrite') {
         const X = `${c.lawId}|${c.art}`;
@@ -81,7 +100,42 @@ function findQueueItems(oldTables, lineages, currefs, policy) {
       }
     }
   }
-  return { fresh, items };
+  return { fresh, items, held };
+}
+
+/**
+ * (c) 受け継いだ先の候補: 判決のときの条が差し替え・削除されたのと同じ日・同じ改正で、新しくできた・書き直された今の条（'法令ID|条'）
+ * @param {object} L 今の系譜（lineage.json の final: 今の条番号 → 規定・lineage: 規定 → 出来事）
+ */
+function successorsOf(L, lawId, d, law) {
+  if (!L || !L.final || !L.lineage) return [];
+  const out = [];
+  for (const [num, pid] of Object.entries(L.final)) {
+    const evs = L.lineage[pid] || [];
+    if (evs.some((e) => e && e.date === d && (e.op === '新しい規定' || e.op === '書き直し') && (!law || !e.law || e.law === law))) out.push(`${lawId}|${String(num).replace(/_/g, 'の')}`);
+  }
+  return out;
+}
+
+/**
+ * 待ち行列に今回の分を足す。(c) 差し替えでどこにも載らない引用は毎回全部の判例から求め直すので、待っている間に系譜が変わったら
+ * 候補と改正を今のものに置き換え（改番された後継を落とさない）、今はもう対象でない（判断が付いた・載るようになった・候補が無い）ものは外す
+ * @returns {{ added: number, refreshed: number, removed: number }}
+ */
+function mergeQueue(qItems, items, today) {
+  let added = 0, refreshed = 0, removed = 0;
+  for (const [k, v] of Object.entries(items)) {
+    const cur = qItems[k];
+    if (!cur) { qItems[k] = { ...v, added: today }; added++; continue; }
+    // (c) が絡むとき（待っていた (c) が系譜の訂正で書き換えの判断し直しになった、その逆も）は種類ごと今のものに置き換える
+    const same = (f) => JSON.stringify(cur[f]) === JSON.stringify(v[f]);
+    if ((v.kind === 'gone' || cur.kind === 'gone') && !(same('kind') && same('targets') && same('target') && same('event') && same('from'))) {
+      qItems[k] = { ...v, added: cur.added || today };   // 候補が変われば前の試した回数も数え直す
+      refreshed++;
+    }
+  }
+  for (const k of Object.keys(qItems)) if (qItems[k].kind === 'gone' && !items[k]) { delete qItems[k]; removed++; }
+  return { added, refreshed, removed };
 }
 
 async function enqueue({ r2, dry = false, log = console.log }) {
@@ -93,10 +147,9 @@ async function enqueue({ r2, dry = false, log = console.log }) {
   const dir = path.join(DATA, 'out', 'hanrei_v2', 'hanrei_v2');
   function* currefs() { for (const f of fs.readdirSync(dir).filter((x) => /^currefs_\d+\.json$/.test(x))) yield* Object.entries(rd(path.join(dir, f), {})); }
   const policy = { judge: rd(policyPath('lost_judge.json'), {}), nonum: rd(policyPath('nonum_final.json'), {}) };
-  const { fresh, items } = findQueueItems(oldTables, lineages, currefs(), policy);
+  const { fresh, items, held } = findQueueItems(oldTables, lineages, currefs(), policy);
   const q = (await r2.getJson(QUEUE)) || { v: 1, items: {} };
-  let added = 0;
-  for (const [k, v] of Object.entries(items)) if (!q.items[k]) { q.items[k] = { ...v, added: J.today() }; added++; }
+  const { added, refreshed, removed } = mergeQueue(q.items, items, J.today());
   q.updatedAt = new Date().toISOString();
   // 今月の書き換えの出来事の控え（R2 update_state/lineage_monthly/{月}.json。条と改正法と施行日・待ち行列に入れた件数だけ。判決文は置かない）
   const events = [...fresh].map(([k, evs]) => ({ article: k, events: evs.map((e) => ({ d: e[0], law: e[1] })) })).sort((a, b) => a.article.localeCompare(b.article));
@@ -119,7 +172,7 @@ async function enqueue({ r2, dry = false, log = console.log }) {
     }
     await r2.put(mkey, JSON.stringify(report));
   }
-  log(`新しく書き換えの出来事が付いた今の条 ${fresh.size}・待ち行列に足した ${added} 件（${Object.entries(byKind).map(([k, n]) => `${k} ${n}`).join('・') || 'なし'}・全部で ${Object.keys(q.items).length} 件）${dry ? '（--dry: 書いていない）' : ''}`);
+  log(`新しく書き換えの出来事が付いた今の条 ${fresh.size}・待ち行列に足した ${added} 件（${Object.entries(byKind).map(([k, n]) => `${k} ${n}`).join('・') || 'なし'}・全部で ${Object.keys(q.items).length} 件）${refreshed ? `・系譜が変わって候補を置き換えた ${refreshed} 件` : ''}${removed ? `・もう対象でなく外した ${removed} 件` : ''}${held.gone_many ? `・候補が ${GONE_TARGETS_MAX} 本より多くて保留 ${held.gone_many} 件` : ''}${dry ? '（--dry: 書いていない）' : ''}`);
   for (const e of events.slice(0, 20)) log(`  ${e.article}: ${e.events.map((x) => `${x.d} ${x.law}`).join('、')}`);
   return { fresh: fresh.size, added, total: Object.keys(q.items).length, report };
 }
@@ -145,17 +198,67 @@ async function judgeItem(it, ctx) {
   const candLine = cur ? `${cur.title} ${cur.caption} ${cur.text}` : `${it.target}（今の条文を取れなかった）`;
   const b1 = `${head}\n候補（今の条文。${it.event[0]} 施行の ${it.event[1]} で書き換えられた後）:\n[1] ${candLine}\n\n次の JSON だけを返してください: {"misread":true/false,"applies":["判決の判断・論理が今も通用する候補の番号。無ければ空"],"premise_changed":true/false（改正で判断の前提が変わったか）,"reason":"60字以内"}`;
   const b2 = `【判決】${rec.court || ''} ${rec.dateJp || ''} ${rec.caseNo || ''} ${rec.title || ''}\n${head.split('\n').slice(1).join('\n')}\n【今の条文の候補】（${it.event[0]} 施行の ${it.event[1]} で書き換えられた後）\n(A) ${candLine}\n\n次の JSON だけを返してください: {"issue":"判決が判断した論点（1文）","reasoning":"判断の理由づけ（1文）","misread":true/false,"select":["その論点を今定め、理由づけの前提も保たれている候補の記号（例: A）。無ければ空"],"why":"60字以内"}`;
-  const o1 = await ctx.api.opus(SYS1, b1, 1500);
-  const o2 = await ctx.api.opus(SYS2, b2, 1800);
+  const spend = ctx.spend || (() => {});
+  const o1 = await ctx.api.opus(SYS1, b1, 1500); spend(o1.usd);
+  const o2 = await ctx.api.opus(SYS2, b2, 1800); spend(o2.usd);
   const r1 = J.parseJsonReply(o1.text), r2 = J.parseJsonReply(o2.text);
-  const a1 = !!(r1 && !r1.misread && (r1.applies || []).map(String).includes('1'));
+  const p1 = !!(r1 && !r1.misread && (r1.applies || []).map(String).includes('1'));
+  // 「改正で判断の前提が変わった」と言いながら候補を選んだ答えは矛盾。1 回目を選ばなかった側に倒す（2 回目が選んでいれば decideShow で食い違い＝確認待ち）
+  const contradict = !!(p1 && r1.premise_changed === true);
+  const a1 = p1 && !contradict;
   const a2 = !!(r2 && !r2.misread && (r2.select || []).map((x) => String(x).trim().toUpperCase()).includes('A'));
-  return { a1, a2, r1, r2, usd: o1.usd + o2.usd };
+  return { a1, a2, r1, r2, contradict, usd: o1.usd + o2.usd };
+}
+
+// 字の近さ（2 字ずつの組の Dice）。候補を判決のときの条文と近い順に並べるだけに使う
+function bigrams(t) { const s = J.z2h(String(t || '')).replace(/[\s（）()「」、。，．]/g, ''); const m = new Map(); for (let i = 0; i + 1 < s.length; i++) { const g = s.slice(i, i + 2); m.set(g, (m.get(g) || 0) + 1); } return m; }
+function dice(a, b) {
+  const A = bigrams(a), B = bigrams(b);
+  let n = 0, na = 0, nb = 0;
+  for (const v of A.values()) na += v;
+  for (const v of B.values()) nb += v;
+  for (const [g, v] of A) if (B.has(g)) n += Math.min(v, B.get(g));
+  return na + nb ? (2 * n) / (na + nb) : 0;
+}
+/** (c) 候補を判決のときの条文（無ければ判決文のその条の辺り）と字の近い順に GONE_CANDS 本 */
+function rankGone(base, cands) {
+  return cands.map((c) => ({ ...c, s: dice(base, `${c.cur.caption} ${c.cur.text}`) })).sort((a, b) => b.s - a.s || a.t.localeCompare(b.t)).slice(0, GONE_CANDS);
+}
+
+/** (c) 差し替え・削除された条の判決を、受け継いだ先の候補（複数）から 2 回選ばせる → { p1: [X], p2: [X], r1, r2, usd } */
+async function judgeGone(it, ctx) {
+  const { rec, text, oldText, cands } = ctx;
+  const fr = it.from;
+  const cited = `${fr.law || fr.lawId} ${artName(fr.art)}（判決のときの版。${it.event[0]} 施行の ${it.event[1] || '改正'} で別の規定に差し替え・削除された）`;
+  const head = `判決: ${rec.court || ''} ${rec.dateJp || ''} ${rec.caseNo || ''} ${rec.title || ''}\n判示事項: ${(rec.hanji || rec.yoshi || '（なし）').slice(0, 600)}\n判決文の該当箇所: ${passage(text, fr.art) || '（見つからない）'}\n\n判決が引いた条: ${cited}\n判決のときの条文: ${oldText || '（手元に無い）'}\n`;
+  const line = (c) => `${c.cur.title} ${c.cur.caption} ${c.cur.text}`;
+  const L = 'ABCDEFGH';
+  const b1 = `${head}\n候補（同じ改正でできた・書き直された今の条文）:\n${cands.map((c, i) => `[${i + 1}] ${line(c)}`).join('\n')}\n\n判決の判断・論理が今も通用し、判決のときの条の規律を今受け継いでいる候補を選んでください。次の JSON だけを返してください: {"misread":true/false,"applies":["候補の番号。無ければ空"],"premise_changed":true/false（改正で判断の前提が変わったか）,"reason":"60字以内"}`;
+  const b2 = `【判決】${rec.court || ''} ${rec.dateJp || ''} ${rec.caseNo || ''} ${rec.title || ''}\n${head.split('\n').slice(1).join('\n')}\n【今の条文の候補】（同じ改正でできた・書き直された条）\n${cands.map((c, i) => `(${L[i]}) ${line(c)}`).join('\n')}\n\n次の JSON だけを返してください: {"issue":"判決が判断した論点（1文）","reasoning":"判断の理由づけ（1文）","misread":true/false,"select":["その論点を今定め、理由づけの前提も保たれている候補の記号（例: A）。無ければ空"],"why":"60字以内"}`;
+  const spend = ctx.spend || (() => {});
+  const o1 = await ctx.api.opus(SYS1, b1, 1500); spend(o1.usd);
+  const o2 = await ctx.api.opus(SYS2, b2, 1800); spend(o2.usd);
+  const r1 = J.parseJsonReply(o1.text), r2 = J.parseJsonReply(o2.text);
+  const usd = o1.usd + o2.usd;
+  // 形の欠けた答え（{} など）を「該当なし」と区別する: misread は真偽・選んだ候補は配列で、どれも候補の範囲の番号・記号
+  const pick1 = (x) => { const v = String(x).trim(); return /^[1-9]\d*$/.test(v) ? cands[Number(v) - 1] : undefined; };
+  const pick2 = (x) => { const v = String(x).trim().toUpperCase(); return /^[A-H]$/.test(v) ? cands[L.indexOf(v)] : undefined; };
+  const okShape = (r, f, pick) => !!r && typeof r === 'object' && typeof r.misread === 'boolean' && Array.isArray(r[f]) && r[f].every((x) => pick(x));
+  if (!okShape(r1, 'applies', pick1) || typeof r1.premise_changed !== 'boolean' || !okShape(r2, 'select', pick2)) return { invalid: true, usd };
+  const picked1 = r1.misread ? [] : [...new Set(r1.applies.map(pick1).map((c) => c.t))];
+  // 「改正で判断の前提が変わった」と言いながら候補を選んだ答えは矛盾。1 回目は何も選ばなかった扱いにして載せない
+  // （2 回目が選んでいれば decideShow で食い違い＝オーナーの確認待ち）。選んだ候補は記録に残す
+  const contradict = !!(picked1.length && r1.premise_changed);
+  const p1 = contradict ? [] : picked1;
+  const p2 = r2.misread ? [] : [...new Set(r2.select.map(pick2).map((c) => c.t))];
+  return { p1, p2, r1, r2, contradict, picked1, usd };
 }
 
 async function runQueue({ r2, api, runUsd, monthUsd, fetchImpl = fetch, log = console.log }) {
   const q = (await r2.getJson(QUEUE)) || { v: 1, items: {} };
-  const keys = Object.keys(q.items).sort((a, b) => String(q.items[a].added || '').localeCompare(String(q.items[b].added || '')) || a.localeCompare(b));
+  // 改正の判断し直し（rewrite・redo・nonum）を先に、(c) 差し替えでどこにも載らない引用（初めは数が多い）は後に。月の上限は同じ財布
+  const pri = (k) => (q.items[k].kind === 'gone' ? 1 : 0);
+  const keys = Object.keys(q.items).sort((a, b) => pri(a) - pri(b) || String(q.items[a].added || '').localeCompare(String(q.items[b].added || '')) || a.localeCompare(b));
   const budget = await J.loadBudget(r2);
   const jb = budget.doc.judge;
   const rid = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
@@ -163,6 +266,7 @@ async function runQueue({ r2, api, runUsd, monthUsd, fetchImpl = fetch, log = co
   let runSpent = 0, stopped = null;
   const L1 = rd(policyPath('lost_judge.json'), {}), L2 = rd(policyPath('lost_judge2.json'), {}), NF = rd(policyPath('nonum_final.json'), {});
   const memo = new Map();
+  const artMemo = new Map();   // (c) 候補の今の条文（同じ改正の候補を多くの判例で使い回す）
   const textsMemo = new Map();
   const oldSrc = {};
   // 判決のときの条文の控え（texts.py）: 手元の $LINEAGE_DATA/out/texts/ か R2 lineage_v1/texts/
@@ -188,21 +292,54 @@ async function runQueue({ r2, api, runUsd, monthUsd, fetchImpl = fetch, log = co
     if (!rec) { done.push(k); continue; }
     const ft = await r2.getJson(`hanrei_v2/fulltext/${it.cid}.json`);
     const text = (ft && ft.text) || (rec.sections || []).map((s) => (s && s.text) || '').join('\n');
-    const [tl, ta] = it.target.split('|');
     const at = await J.articleAtJudgment(it.from, rec.dateIso, loadTexts, fetchImpl);
     // 系譜の控えは名古屋大学のデータの改め文を当てて組み立てた文。e-Gov の版と食い違った条はそう添える（Opus が文の細部に頼りすぎない）
     const oldText = at.text && at.src === 'lineage' ? `${at.text}（改め文を当てて組み立て直した判決のときの文${at.approx ? '。この条は後の版との答え合わせで食い違いがあり、細かい改正が当たっていないことがある。参考にとどめる' : ''}）` : at.text;
     { const k = at.approx ? 'lineage_approx' : (at.src || 'none'); oldSrc[k] = (oldSrc[k] || 0) + 1; }
     let res;
-    try { res = await judgeItem(it, { rec, text, oldText, cur: await api.article(tl, ta), api }); }
-    catch (e) { it.tries = (it.tries || 0) + 1; if (it.tries >= 3) done.push(k); continue; }
-    runSpent += res.usd;
-    jb.usd = (jb.usd || 0) + res.usd;
+    // 呼んだ分の費用は、2 回目が失敗しても数える（呼ぶたびに足す）
+    let itemUsd = 0;
+    const spend = (u) => { itemUsd += Number(u) || 0; };
+    try {
+      if (it.kind === 'gone') {
+        // 候補の今の条文が 1 本でも取れなければ判断しない（本当の後継を落としたまま「該当なし」と書かない）。取れなかったものは覚えない
+        const cands = [];
+        let missing = 0;
+        for (const t of it.targets || []) {
+          if (!artMemo.has(t)) { const [l, a] = t.split('|'); const cur = await api.article(l, a); if (cur) artMemo.set(t, cur); }
+          const cur = artMemo.get(t);
+          if (cur) cands.push({ t, cur }); else missing++;
+        }
+        if (missing || !cands.length) { it.tries = (it.tries || 0) + 1; out.incomplete = (out.incomplete || 0) + 1; if (it.tries >= 3) done.push(k); continue; }
+        // 比べる元（判決のときの条文・判決文のその条の辺り）が無いか、どの候補とも字が重ならないのに候補を絞るなら判断しない（根拠なく候補を落とさない）
+        const base = at.text || passage(text, it.from.art);
+        const ranked = rankGone(base, cands);
+        if (cands.length > GONE_CANDS && (!base || !(ranked[0] && ranked[0].s > 0))) { it.tries = (it.tries || 0) + 1; out.nobase = (out.nobase || 0) + 1; if (it.tries >= 3) done.push(k); continue; }
+        res = await judgeGone(it, { rec, text, oldText, cands: ranked, api, spend });
+      } else {
+        const [tl, ta] = it.target.split('|');
+        res = await judgeItem(it, { rec, text, oldText, cur: await api.article(tl, ta), api, spend });
+      }
+    } catch (e) {
+      runSpent += itemUsd;
+      jb.usd = (jb.usd || 0) + itemUsd;
+      it.tries = (it.tries || 0) + 1; if (it.tries >= 3) done.push(k); continue;
+    }
+    runSpent += itemUsd;
+    jb.usd = (jb.usd || 0) + itemUsd;
     jb.items = (jb.items || 0) + 1;
-    const keep = res.a1 && res.a2;
+    // 形の欠けた答え: 費用は数え、判断として書かずに待ち行列に残す（3 回で外す。判断が無いので次の作り直しでまた入る）
+    if (res.invalid) { it.tries = (it.tries || 0) + 1; out.invalid = (out.invalid || 0) + 1; if (it.tries >= 3) done.push(k); continue; }
+    const keep = it.kind === 'gone' ? res.p1.some((x) => res.p2.includes(x)) : res.a1 && res.a2;
     if (keep) out.keep++; else out.drop++;
+    if (res.contradict) out.contradict = (out.contradict || 0) + 1;
+    const cx = res.contradict ? { contradict: true, ...(res.picked1 ? { picked: res.picked1 } : {}) } : {};
     const asof = J.today();
-    if (it.kind === 'nonum') {
+    if (it.kind === 'gone') {
+      // まだ判断の無い引用だけを入れているので、そのまま書く（decideShow が 2 回の applies の重なりに載せる）
+      L1[k] = { applies: res.p1, misread: !!(res.r1 && res.r1.misread), reason: res.r1 && res.r1.reason ? String(res.r1.reason).slice(0, 300) : '', asof, event: it.event, kind: 'gone', ...cx };
+      L2[k] = { applies: res.p2, misread: !!(res.r2 && res.r2.misread), why: res.r2 && res.r2.why ? String(res.r2.why).slice(0, 300) : '', asof };
+    } else if (it.kind === 'nonum') {
       const n = NF[it.cid];
       if (n && !keep) { n.decided = (n.decided || []).filter((x) => String(x).replace(/_/g, 'の') !== it.target); n.redone = { asof, target: it.target, event: it.event }; }
       if (n && keep) n.asof = asof;
@@ -211,11 +348,11 @@ async function runQueue({ r2, api, runUsd, monthUsd, fetchImpl = fetch, log = co
       const norm = (a) => String(a).replace(/_/g, 'の');
       const keepOthers = (e) => ((e && !e.misread && Array.isArray(e.applies)) ? e.applies.map(norm).filter((a) => a !== it.target) : []);
       const o1 = keepOthers(L1[k]), o2 = keepOthers(L2[k]);
-      L1[k] = { applies: [...o1, ...(res.a1 ? [it.target] : [])], misread: !!(res.r1 && res.r1.misread) && !o1.length, reason: res.r1 && res.r1.reason ? String(res.r1.reason).slice(0, 300) : ((L1[k] && L1[k].reason) || ''), asof, event: it.event, kind: it.kind };
+      L1[k] = { applies: [...o1, ...(res.a1 ? [it.target] : [])], misread: !!(res.r1 && res.r1.misread) && !o1.length, reason: res.r1 && res.r1.reason ? String(res.r1.reason).slice(0, 300) : ((L1[k] && L1[k].reason) || ''), asof, event: it.event, kind: it.kind, ...cx };
       L2[k] = { applies: [...o2, ...(res.a2 ? [it.target] : [])], misread: !!(res.r2 && res.r2.misread) && !o2.length, why: res.r2 && res.r2.why ? String(res.r2.why).slice(0, 300) : '', asof };
     }
     done.push(k);
-    log(`  ${it.cid} ${it.target}: ${keep ? '載せる' : '載せない'}（$${res.usd.toFixed(3)}）`);
+    log(`  ${it.cid} ${it.kind === 'gone' ? `${it.from.lawId}|${it.from.art} →${keep ? ` ${res.p1.filter((x) => res.p2.includes(x)).join(',')}` : ''}` : it.target}: ${keep ? '載せる' : '載せない'}（$${itemUsd.toFixed(3)}）`);
   }
   wr(policyPath('lost_judge.json'), L1);
   wr(policyPath('lost_judge2.json'), L2);
@@ -226,11 +363,11 @@ async function runQueue({ r2, api, runUsd, monthUsd, fetchImpl = fetch, log = co
   jb.runs[rid] = runSpent;
   await J.saveBudget(r2, budget);
   log(`判決のときの条文: ${Object.entries(oldSrc).map(([k, n]) => `${{ lineage: '系譜の控え', lineage_approx: '系譜の控え（食い違いあり）', egov: 'e-Gov の版', none: '無し' }[k] || k} ${n}`).join('・') || '（判断なし）'}`);
-  log(`判断した ${done.length} 件（載せる ${out.keep}・載せない ${out.drop}）・この回 $${runSpent.toFixed(2)}・今月 $${(jb.usd || 0).toFixed(2)}・残り ${Object.keys(q.items).length} 件${stopped ? `・止めた理由 ${stopped}` : ''}`);
+  log(`判断した ${done.length} 件（載せる ${out.keep}・載せない ${out.drop}${out.invalid ? `・答えの形が欠けて判断しなかった ${out.invalid}` : ''}${out.incomplete ? `・候補の条文が取れず判断しなかった ${out.incomplete}` : ''}${out.nobase ? `・比べる元が無く候補を絞れず判断しなかった ${out.nobase}` : ''}${out.contradict ? `・前提が変わったと言いながら選んだ矛盾した答え（載せない） ${out.contradict}` : ''}）・この回 $${runSpent.toFixed(2)}・今月 $${(jb.usd || 0).toFixed(2)}・残り ${Object.keys(q.items).length} 件${stopped ? `・止めた理由 ${stopped}` : ''}`);
   return { judged: done.length, keep: out.keep, drop: out.drop, left: Object.keys(q.items).length, stopped };
 }
 
-module.exports = { findQueueItems, enqueue, runQueue, judgeItem, QUEUE };
+module.exports = { GONE_TARGETS_MAX, findQueueItems, mergeQueue, successorsOf, rankGone, enqueue, runQueue, judgeItem, judgeGone, QUEUE };
 
 if (require.main === module) {
   (async () => {

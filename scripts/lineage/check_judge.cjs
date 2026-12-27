@@ -27,7 +27,7 @@ function fakeApi(opts = {}) {
     async jevScore(rec, text, cands) { calls.jev++; if (opts.jev429) { const e = new Error('HTTP 429'); e.budget = true; throw e; } const s = {}; for (const c of cands) s[`${c.law}|${c.art}`] = /損害賠償/.test(text) && c.art === '709' ? 0.91 : 0.2; return { scores: s, usd: 0.001 }; },
     async opus(sys, body) {
       calls.opus++;
-      if (/旧法や改正前|評釈/.test(sys)) return { text: opts.judgeReply ? opts.judgeReply(sys) : '{"misread":false,"applies":["1"],"select":["A"],"reason":"通用する","why":"保たれている"}', usd: 0.02 };
+      if (/旧法や改正前|評釈/.test(sys)) return { text: opts.judgeReply ? opts.judgeReply(sys) : '{"misread":false,"premise_changed":false,"applies":["1"],"select":["A"],"reason":"通用する","why":"保たれている"}', usd: 0.02 };
       return { text: '{"picks":[2],"other":["民法第七一〇条"],"none":"","reason":"殺人の故意を判断"}', usd: 0.03 };
     },
     async article(law, art) { calls.article++; return law === '129AC0000000089' && ['709', '710'].includes(String(art)) ? { law, art, title: `民法第${art}条`, caption: '', text: '…' } : null; },
@@ -119,7 +119,7 @@ function fakeApi(opts = {}) {
     fs.writeFileSync(path.join(process.env.LINEAGE_DATA, 'out', 'policy', 'lost_judge.json'), JSON.stringify({ '3|129AC0000000089|43': { applies: ['129AC0000000089|34', '129AC0000000089|709'] } }));
     const r2 = new R2({ fakeDir: dir });
     // 1 回目の問いだけ「通用する」・2 回目は「通用しない」→ 条番号の無い判例（4）から 709 を外す。ほかは 2 回とも通用する
-    const api = fakeApi({ judgeReply: (sys) => (/評釈/.test(sys) && api._n++ >= 2 ? '{"misread":false,"select":[],"why":"前提が変わった"}' : '{"misread":false,"applies":["1"],"select":["A"],"reason":"通用する","why":"保たれている"}') });
+    const api = fakeApi({ judgeReply: (sys) => (/評釈/.test(sys) && api._n++ >= 2 ? '{"misread":false,"select":[],"why":"前提が変わった"}' : '{"misread":false,"premise_changed":false,"applies":["1"],"select":["A"],"reason":"通用する","why":"保たれている"}') });
     api._n = 0;
     const fetchImpl = async () => ({ ok: false, text: async () => '' });   // e-Gov を呼ばない
     const res = await JC.runQueue({ r2, api, runUsd: 5, monthUsd: 20, fetchImpl, log: () => {} });
@@ -133,6 +133,192 @@ function fakeApi(opts = {}) {
     put(JC.QUEUE, { v: 1, items: { 'x|y|1': { cid: '1', kind: 'rewrite', from: { lawId: '129AC0000000089', art: '415', ver: '2010-01-01' }, target: '129AC0000000089|415', event: ['2027-04-01', 'x'] } } });
     const res3 = await JC.runQueue({ r2: r2c, api: fakeApi(), runUsd: 5, monthUsd: 0.1, fetchImpl, log: () => {} });
     check('月の上限に当たる前に止め、待ち行列に残す', res3.stopped === 'month_budget' && res3.left === 1, res3);
+  }
+
+  // ---------------------------------------------------------------- judge_cases (c): 改正で差し替え・削除されてどこにも載らない引用（2026-12-27）
+  {
+    const LAW = '413AC0000000137';
+    const ACT = '令和3年4月28日法律第27号';
+    const lineages = new Map([[LAW, { final: { 4: 'P4', 5: 'P6', 6: 'P7', 2: 'P2' }, lineage: {
+      P2: [{ date: '2013-05-26', op: 'e-Gov の一番古い版', num: '2' }, { date: '2022-10-01', law: ACT, op: '文言の改正', num: '2' }],
+      P4: [{ date: '2013-05-26', op: 'e-Gov の一番古い版', num: '3_2' }, { date: '2022-10-01', law: ACT, op: '番号の変更', from: '3_2', num: '4' }],
+      P5: [{ date: '2013-05-26', op: 'e-Gov の一番古い版', num: '4' }, { date: '2022-10-01', law: ACT, op: '別の規定に差し替え・削除', num: '4' }],
+      P6: [{ date: '2022-10-01', law: ACT, op: '新しい規定', num: '5' }],
+      P7: [{ date: '2022-10-01', law: ACT, op: '新しい規定', num: '6' }] } }]]);
+    check('受け継いだ先の候補: 同じ日・同じ改正で新しくできた・書き直された今の条だけ（番号の変更・文言の改正は入れない）', JC.successorsOf(lineages.get(LAW), LAW, '2022-10-01', ACT).sort().join() === `${LAW}|5,${LAW}|6`);
+    const gone = (cid, notes, hide = 'gone') => [cid, [{ lawId: null, art: null, how: 'gone', from: { lawId: LAW, art: '4', ver: '2013-05-26' }, notes, show: [], hide }]];
+    const currefs = [
+      gone('10', [{ k: 'replaced', d: '2022-10-01', law: ACT }]),
+      gone('11', [{ k: 'replaced', d: '2022-10-01', law: ACT }]),
+      gone('12', [{ k: 'replaced' }]),
+      gone('13', [{ k: 'replaced', d: '2022-10-01', law: ACT }], 'boiler'),
+    ];
+    const { items } = JC.findQueueItems(new Map(), lineages, currefs, { judge: { [`11|${LAW}|4`]: { applies: [] } } });
+    check('待ち行列 (c): 差し替えでどこにも載らない引用（前の表が無くても・書き換えの出来事が無くても）。判断済み・日の無い差し替え・決まり文句は入れない',
+      Object.keys(items).join() === `10|${LAW}|4` && items[`10|${LAW}|4`].kind === 'gone' && items[`10|${LAW}|4`].targets.sort().join() === `${LAW}|5,${LAW}|6` && items[`10|${LAW}|4`].event[0] === '2022-10-01', items);
+    const rk = JC.rankGone('特定電気通信による情報の流通によって自己の権利を侵害されたとする者は発信者情報の開示を請求することができる', [
+      { t: `${LAW}|6`, cur: { caption: '（開示関係役務提供者の義務等）', text: '開示関係役務提供者は、前条の規定による開示の請求を受けたときは、意見を聴かなければならない。' } },
+      { t: `${LAW}|5`, cur: { caption: '（発信者情報の開示請求）', text: '特定電気通信による情報の流通によって自己の権利を侵害されたとする者は、発信者情報の開示を請求することができる。' } }]);
+    check('候補は判決のときの条文と字の近い順', rk[0].t === `${LAW}|5` && rk.length === 2, rk.map((x) => [x.t, x.s]));
+
+    const dir = path.join(TMP, 'r2g');
+    const put = (k, v) => { const p = path.join(dir, ...k.split('/')); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, JSON.stringify(v)); };
+    put(JC.QUEUE, { v: 1, items: {
+      [`10|${LAW}|4`]: { ...items[`10|${LAW}|4`], added: '2026-12-27' },
+      [`20|${LAW}|4`]: { cid: '20', kind: 'gone', from: { lawId: LAW, art: '4', ver: '2013-05-26' }, targets: [`${LAW}|5`, `${LAW}|6`], event: ['2022-10-01', ACT], added: '2026-12-27' } } });
+    put('hanrei_v1/cases_0000.json', { 10: { id: '10', court: '最高裁判所', dateIso: '2010-04-08', sections: [{ text: '法4条1項に基づく発信者情報の開示請求' }] }, 20: { id: '20', court: '東京地方裁判所', dateIso: '2015-01-01', sections: [{ text: '法4条1項' }] } });
+    const pol = path.join(process.env.LINEAGE_DATA, 'out', 'policy');
+    fs.writeFileSync(path.join(pol, 'lost_judge.json'), '{}');
+    fs.writeFileSync(path.join(pol, 'lost_judge2.json'), '{}');
+    const bodies = [];
+    const api = {
+      async article(l, a) { return { law: l, art: a, title: `法第${a}条`, caption: a === '5' ? '（発信者情報の開示請求）' : '（意見の聴取）', text: a === '5' ? '発信者情報の開示を請求することができる。' : '意見を聴かなければならない。' }; },
+      // 判例 10 は 2 回とも 5 条（1 回目 [1]・2 回目 A）。判例 20 は 1 回目 5 条・2 回目 6 条（食い違い）
+      async opus(sys, body) { bodies.push(body); const one = /評釈/.test(sys); const c20 = /東京地方裁判所/.test(body); const first = /\[1\] 法第5条/.test(body) || /\(A\) 法第5条/.test(body);
+        if (!one) return { text: JSON.stringify({ misread: false, applies: [first ? '1' : '2'], premise_changed: false, reason: '開示請求の規律を受け継ぐ' }), usd: 0.02 };
+        return { text: JSON.stringify({ misread: false, select: [c20 ? (first ? 'B' : 'A') : (first ? 'A' : 'B')], why: '同じ論点' }), usd: 0.02 }; },
+    };
+    const res = await JC.runQueue({ r2: new R2({ fakeDir: dir }), api, runUsd: 5, monthUsd: 20, fetchImpl: async () => ({ ok: false, text: async () => '' }), log: () => {} });
+    const rdp = (f) => JSON.parse(fs.readFileSync(path.join(pol, f), 'utf8'));
+    const L1 = rdp('lost_judge.json'), L2 = rdp('lost_judge2.json');
+    check('(c) の問い: 候補を複数並べ（字の近い 5 条が先）・差し替えの改正を書く', bodies.length === 4 && bodies.every((b) => /別の規定に差し替え・削除された/.test(b) && /法第5条[\s\S]*法第6条/.test(b)), bodies.map((b) => b.slice(-500)));
+    check('(c) 2 回とも同じ条を選んだら lost_judge・lost_judge2 の applies に（decideShow が載せる）', L1[`10|${LAW}|4`].applies.join() === `${LAW}|5` && L2[`10|${LAW}|4`].applies.join() === `${LAW}|5` && L1[`10|${LAW}|4`].kind === 'gone', { L1, L2 });
+    const C = require('./lib/currefs.cjs');
+    const d1 = C.decideShow('10', currefs[0][1][0], () => null, { judge: L1, judge2: L2 });
+    const d2 = C.decideShow('20', { ...currefs[0][1][0] }, () => null, { judge: L1, judge2: L2 });
+    check('(c) decideShow: 2 回が重なった条に Opus の判断として載せる・食い違いは載せない（judge_split）', d1.show.length === 1 && d1.show[0].art === '5' && d1.show[0].by === 'opus' && !d2.show.length && d2.hide === 'judge_split', { d1, d2 });
+    check('(c) 判断したものは待ち行列から外す', res.judged === 2 && res.left === 0, res);
+
+    // 予算待ちの間に系譜が変わった (c): 候補と改正を今のものに置き換える（試した回数は数え直す・足した日は残す）・もう対象でないものは外す・ほかの種類は触らない
+    const qm = { [`90|${LAW}|4`]: { cid: '90', kind: 'gone', from: { lawId: LAW, art: '4', ver: '2013-05-26' }, targets: [`${LAW}|5`, `${LAW}|6`], event: ['2022-10-01', ACT], added: '2026-12-01', tries: 2 },
+      [`91|${LAW}|4`]: { cid: '91', kind: 'gone', from: { lawId: LAW, art: '4' }, targets: [`${LAW}|5`], event: ['2022-10-01', ACT], added: '2026-12-01' },
+      [`92|${LAW}|4`]: { cid: '92', kind: 'gone', from: { lawId: LAW, art: '4' }, targets: [`${LAW}|5`], event: ['2022-10-01', ACT], added: '2026-12-01' },
+      [`93|${LAW}|9`]: { cid: '93', kind: 'rewrite', from: { lawId: LAW, art: '9' }, target: `${LAW}|9`, event: ['2026-01-01', 'X'], added: '2026-12-01' } };
+    const im = { [`90|${LAW}|4`]: { cid: '90', kind: 'gone', from: { lawId: LAW, art: '4', ver: '2013-05-26' }, targets: [`${LAW}|5の2`, `${LAW}|6`], event: ['2022-10-01', ACT] },
+      [`92|${LAW}|4`]: { cid: '92', kind: 'gone', from: { lawId: LAW, art: '4' }, targets: [`${LAW}|5`], event: ['2022-10-01', ACT] },
+      [`94|${LAW}|4`]: { cid: '94', kind: 'gone', from: { lawId: LAW, art: '4' }, targets: [`${LAW}|7`], event: ['2022-10-01', ACT] } };
+    const mr = JC.mergeQueue(qm, im, '2026-12-28');
+    check('(c) 予算待ちの間に後継が改番されたら候補を置き換える・対象でなくなった引用は外す・変わらないものと他の種類はそのまま',
+      qm[`90|${LAW}|4`].targets.join() === `${LAW}|5の2,${LAW}|6` && qm[`90|${LAW}|4`].added === '2026-12-01' && !qm[`90|${LAW}|4`].tries
+      && !qm[`91|${LAW}|4`] && qm[`92|${LAW}|4`].added === '2026-12-01' && qm[`93|${LAW}|9`] && qm[`94|${LAW}|4`].added === '2026-12-28'
+      && mr.added === 1 && mr.refreshed === 1 && mr.removed === 1, { qm, mr });
+
+    // 待っていた (c) が系譜の訂正で同じキーの書き換えの判断し直しになった: 種類ごと置き換える（試した回数も数え直す）
+    const qk = { [`95|${LAW}|4`]: { cid: '95', kind: 'gone', from: { lawId: LAW, art: '4' }, targets: [`${LAW}|5`], event: ['2022-10-01', ACT], added: '2026-12-01', tries: 1 } };
+    const ik = { [`95|${LAW}|4`]: { cid: '95', kind: 'rewrite', from: { lawId: LAW, art: '4' }, target: `${LAW}|4`, event: ['2024-04-01', 'Y'] } };
+    const mk = JC.mergeQueue(qk, ik, '2026-12-28');
+    const nk = qk[`95|${LAW}|4`];
+    check('(c) 待っていた (c) が同じキーの書き換えの判断し直しになったら種類ごと置き換える', nk.kind === 'rewrite' && nk.target === `${LAW}|4` && !nk.targets && !nk.tries && nk.event[1] === 'Y' && nk.added === '2026-12-01' && mk.refreshed === 1 && mk.removed === 0, { qk, mk });
+
+    // 矛盾した答え（「改正で判断の前提が変わった」と言いながら候補を選んだ）は、2 回とも同じ条を選んでも載せない（食い違い＝確認待ち）
+    const dir6 = path.join(TMP, 'r2g6');
+    const put6 = (k, v) => { const p = path.join(dir6, ...k.split('/')); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, JSON.stringify(v)); };
+    put6(JC.QUEUE, { v: 1, items: { [`80|${LAW}|4`]: { cid: '80', kind: 'gone', from: { lawId: LAW, art: '4', ver: '2013-05-26' }, targets: [`${LAW}|5`, `${LAW}|6`], event: ['2022-10-01', ACT], added: '2026-12-27' } } });
+    put6('hanrei_v1/cases_0000.json', { 80: { id: '80', court: 'X', dateIso: '2015-01-01', sections: [{ text: '法4条1項' }] } });
+    fs.writeFileSync(path.join(pol, 'lost_judge.json'), '{}');
+    fs.writeFileSync(path.join(pol, 'lost_judge2.json'), '{}');
+    const api6 = { article: api.article,
+      async opus(sys, body) { const first = /\[1\] 法第5条/.test(body) || /\(A\) 法第5条/.test(body);
+        return { text: /評釈/.test(sys) ? JSON.stringify({ misread: false, select: [first ? 'A' : 'B'], why: '同じ論点' }) : JSON.stringify({ misread: false, applies: [first ? '1' : '2'], premise_changed: true, reason: '改正で要件が変わった' }), usd: 0.02 }; } };
+    const logs6 = [];
+    const res6 = await JC.runQueue({ r2: new R2({ fakeDir: dir6 }), api: api6, runUsd: 5, monthUsd: 20, fetchImpl: async () => ({ ok: false, text: async () => '' }), log: (m) => logs6.push(m) });
+    const L16 = rdp('lost_judge.json'), L26 = rdp('lost_judge2.json'), k6 = `80|${LAW}|4`;
+    const d6 = C.decideShow('80', { ...currefs[0][1][0] }, () => null, { judge: L16, judge2: L26 });
+    check('(c) 矛盾した答え（前提が変わった＋候補を選んだ）は 2 回とも同じ条でも載せない（1 回目は選ばなかった扱い・選んだ条は記録・decideShow は judge_split で確認待ち）',
+      L16[k6] && L16[k6].applies.length === 0 && L16[k6].contradict === true && L16[k6].picked.join() === `${LAW}|5` && L26[k6].applies.join() === `${LAW}|5`
+      && !d6.show.length && d6.hide === 'judge_split' && res6.judged === 1 && logs6.some((m) => /矛盾した答え（載せない） 1/.test(m)), { L16, L26, d6, res6, logs6 });
+    // premise_changed の無い答えは形が欠けた扱い（判断しない）
+    const r6b = await JC.judgeGone({ cid: '81', kind: 'gone', from: { lawId: LAW, art: '4' }, event: ['2022-10-01', ACT] },
+      { rec: {}, text: '', oldText: '', cands: [{ t: `${LAW}|5`, cur: { title: '法第5条', caption: '', text: '' } }],
+        api: { async opus(sys) { return { text: /評釈/.test(sys) ? '{"misread":false,"select":["A"]}' : '{"misread":false,"applies":["1"]}', usd: 0.01 }; } } });
+    // 改正の判断し直し（1 候補）でも同じ: 矛盾した 1 回目は選ばなかった扱い
+    const r6c = await JC.judgeItem({ cid: '82', kind: 'rewrite', from: { lawId: LAW, law: '法', art: '4' }, target: `${LAW}|4`, event: ['2022-10-01', ACT] },
+      { rec: {}, text: '', oldText: '', cur: { title: '法第4条', caption: '', text: '' },
+        api: { async opus(sys) { return { text: /評釈/.test(sys) ? '{"misread":false,"select":["A"]}' : '{"misread":false,"applies":["1"],"premise_changed":true}', usd: 0.01 }; } } });
+    check('(c) premise_changed の無い答えは判断しない・改正の判断し直しでも矛盾した 1 回目は選ばなかった扱い',
+      r6b.invalid === true && r6c.a1 === false && r6c.a2 === true && r6c.contradict === true, { r6b, r6c });
+
+    // 形の欠けた答え（{}）は判断として書かない・費用は数える・待ち行列に残す。正しい形の「該当なし」は書く
+    const dir2 = path.join(TMP, 'r2g2');
+    const put2 = (k, v) => { const p = path.join(dir2, ...k.split('/')); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, JSON.stringify(v)); };
+    const g = (cid) => ({ cid, kind: 'gone', from: { lawId: LAW, art: '4', ver: '2013-05-26' }, targets: [`${LAW}|5`, `${LAW}|6`], event: ['2022-10-01', ACT], added: '2026-12-27' });
+    put2(JC.QUEUE, { v: 1, items: { [`30|${LAW}|4`]: g('30'), [`31|${LAW}|4`]: g('31'), [`32|${LAW}|4`]: g('32'), [`33|${LAW}|4`]: g('33'), [`34|${LAW}|4`]: g('34') } });
+    const cs = (id, court) => ({ id, court, dateIso: '2015-01-01', sections: [{ text: '法4条' }] });
+    put2('hanrei_v1/cases_0000.json', { 30: cs('30', 'A'), 31: cs('31', 'B'), 32: cs('32', 'C'), 33: cs('33', 'D'), 34: cs('34', 'E') });
+    fs.writeFileSync(path.join(pol, 'lost_judge.json'), '{}');
+    fs.writeFileSync(path.join(pol, 'lost_judge2.json'), '{}');
+    const api2 = {
+      async article(l, a) { return { law: l, art: a, title: `法第${a}条`, caption: '', text: '…' }; },
+      // 30: {}（形が欠けた）・31: 候補に無い番号 9・32: 正しい形で該当なし
+      async opus(sys, body) { const one = /評釈/.test(sys);
+        if (/判決: A|【判決】A/.test(body)) return { text: '{}', usd: 0.01 };
+        if (/判決: B|【判決】B/.test(body)) return { text: one ? '{"misread":false,"select":["Z"]}' : '{"misread":false,"premise_changed":false,"applies":["9"]}', usd: 0.01 };
+        // 33・34: 1 回目は候補 1 を選び、2 回目は空文字・複数文字の記号（候補 A に化けない）
+        if (/判決: D|【判決】D/.test(body)) return { text: one ? '{"misread":false,"select":[""]}' : '{"misread":false,"premise_changed":false,"applies":["1"]}', usd: 0.01 };
+        if (/判決: E|【判決】E/.test(body)) return { text: one ? '{"misread":false,"select":["AB"]}' : '{"misread":false,"premise_changed":false,"applies":["1"]}', usd: 0.01 };
+        return { text: one ? '{"misread":false,"select":[],"why":"前提が変わった"}' : '{"misread":false,"premise_changed":false,"applies":[],"reason":"受け継ぐ条が無い"}', usd: 0.01 }; },
+    };
+    const b0 = JSON.parse(fs.readFileSync(path.join(dir, 'update_state', 'lineage_judge_budget', `${J.month()}.json`), 'utf8'));
+    const res2 = await JC.runQueue({ r2: new R2({ fakeDir: dir2 }), api: api2, runUsd: 5, monthUsd: 20, fetchImpl: async () => ({ ok: false, text: async () => '' }), log: () => {} });
+    const M1 = rdp('lost_judge.json');
+    const q2 = JSON.parse(fs.readFileSync(path.join(dir2, ...JC.QUEUE.split('/')), 'utf8'));
+    const b2 = JSON.parse(fs.readFileSync(path.join(dir2, 'update_state', 'lineage_judge_budget', `${J.month()}.json`), 'utf8'));
+    check('(c) 形の欠けた答え（{}・候補に無い番号・空文字・複数文字の記号）は判断として書かず待ち行列に残す（tries を数える）・正しい形の該当なしは書く',
+      !M1[`30|${LAW}|4`] && !M1[`31|${LAW}|4`] && !M1[`33|${LAW}|4`] && !M1[`34|${LAW}|4`] && M1[`32|${LAW}|4`] && M1[`32|${LAW}|4`].applies.length === 0
+      && q2.items[`30|${LAW}|4`].tries === 1 && q2.items[`31|${LAW}|4`].tries === 1 && q2.items[`33|${LAW}|4`].tries === 1 && q2.items[`34|${LAW}|4`].tries === 1 && !q2.items[`32|${LAW}|4`] && res2.left === 4, { M1, q2, res2 });
+    check('(c) 形の欠けた答えの費用も数える', Math.abs(b2.judge.usd - 0.10) < 1e-9 && b0, b2.judge);
+
+    // 1 回目が通って 2 回目で失敗: 1 回目の費用を数え、1 回の上限に当たれば止める
+    const dir3 = path.join(TMP, 'r2g3');
+    const put3 = (k, v) => { const p = path.join(dir3, ...k.split('/')); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, JSON.stringify(v)); };
+    put3(JC.QUEUE, { v: 1, items: { [`50|${LAW}|4`]: g('50'), [`51|${LAW}|4`]: { ...g('51'), added: '2026-12-28' } } });
+    put3('hanrei_v1/cases_0000.json', { 50: cs('50', 'F'), 51: cs('51', 'F') });
+    const api3 = { async article(l, a) { return { law: l, art: a, title: `法第${a}条`, caption: '', text: '…' }; },
+      async opus(sys) { if (/評釈/.test(sys)) throw new Error('HTTP 500'); return { text: '{"misread":false,"premise_changed":false,"applies":["1"]}', usd: 0.05 }; } };
+    const res3 = await JC.runQueue({ r2: new R2({ fakeDir: dir3 }), api: api3, runUsd: 0.1, monthUsd: 20, fetchImpl: async () => ({ ok: false, text: async () => '' }), log: () => {} });
+    const b3 = JSON.parse(fs.readFileSync(path.join(dir3, 'update_state', 'lineage_judge_budget', `${J.month()}.json`), 'utf8'));
+    const q3 = JSON.parse(fs.readFileSync(path.join(dir3, ...JC.QUEUE.split('/')), 'utf8'));
+    check('(c) 2 回目の呼び出しが失敗しても 1 回目の費用を数え、1 回の上限で止める', Math.abs(b3.judge.usd - 0.05) < 1e-9 && res3.stopped === 'run_budget' && q3.items[`50|${LAW}|4`].tries === 1 && !M1[`50|${LAW}|4`], { b3: b3.judge, res3, q3 });
+
+    // 候補の今の条文が一部取れない: 判断しない（Opus を呼ばない・書かない・待ち行列に残す）。取れなかった分は覚えず、次の判例では取り直す
+    const dir4 = path.join(TMP, 'r2g4');
+    const put4 = (k, v) => { const p = path.join(dir4, ...k.split('/')); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, JSON.stringify(v)); };
+    put4(JC.QUEUE, { v: 1, items: { [`60|${LAW}|4`]: g('60'), [`61|${LAW}|4`]: { ...g('61'), added: '2026-12-28' } } });
+    put4('hanrei_v1/cases_0000.json', { 60: cs('60', 'G'), 61: cs('61', 'G') });
+    fs.writeFileSync(path.join(pol, 'lost_judge.json'), '{}');
+    let art5 = 0, opus4 = 0;
+    const api4 = { async article(l, a) { if (a === '5' && art5++ === 0) return null; return { law: l, art: a, title: `法第${a}条`, caption: '', text: '…' }; },
+      async opus(sys) { opus4++; return { text: /評釈/.test(sys) ? '{"misread":false,"select":["A"],"why":"同じ"}' : '{"misread":false,"premise_changed":false,"applies":["1"],"reason":"同じ"}', usd: 0.01 }; } };
+    const res4 = await JC.runQueue({ r2: new R2({ fakeDir: dir4 }), api: api4, runUsd: 5, monthUsd: 20, fetchImpl: async () => ({ ok: false, text: async () => '' }), log: () => {} });
+    const M4 = rdp('lost_judge.json');
+    const q4 = JSON.parse(fs.readFileSync(path.join(dir4, ...JC.QUEUE.split('/')), 'utf8'));
+    check('(c) 候補の条文が一部取れない判例は判断しない（書かない・待ち行列に残す）・取れなかったものは覚えず次の判例で取り直して判断する',
+      !M4[`60|${LAW}|4`] && q4.items[`60|${LAW}|4`].tries === 1 && M4[`61|${LAW}|4`] && M4[`61|${LAW}|4`].applies.length === 1 && opus4 === 2 && art5 === 2 && res4.left === 1, { M4, q4, res4, opus4, art5 });
+
+    // 比べる元（判決のときの条文・判決文のその条の辺り）が無く候補が 4 本以上: 判断しない。3 本以下なら全部見せて判断する
+    const dir5 = path.join(TMP, 'r2g5');
+    const put5 = (k, v) => { const p = path.join(dir5, ...k.split('/')); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, JSON.stringify(v)); };
+    const four = [`${LAW}|5`, `${LAW}|6`, `${LAW}|7`, `${LAW}|8`];
+    put5(JC.QUEUE, { v: 1, items: { [`70|${LAW}|4`]: { ...g('70'), targets: four }, [`71|${LAW}|4`]: { ...g('71'), targets: four.slice(0, 3), added: '2026-12-28' } } });
+    const nob = (id) => ({ id, court: 'H', dateIso: '2015-01-01', sections: [{ text: '本件の請求を棄却する。' }] });
+    put5('hanrei_v1/cases_0000.json', { 70: nob('70'), 71: nob('71') });
+    fs.writeFileSync(path.join(pol, 'lost_judge.json'), '{}');
+    let opus5 = 0;
+    const api5 = { async article(l, a) { return { law: l, art: a, title: `法第${a}条`, caption: '', text: '…' }; },
+      async opus(sys) { opus5++; return { text: /評釈/.test(sys) ? '{"misread":false,"select":[],"why":"無い"}' : '{"misread":false,"premise_changed":false,"applies":[],"reason":"無い"}', usd: 0.01 }; } };
+    const res5 = await JC.runQueue({ r2: new R2({ fakeDir: dir5 }), api: api5, runUsd: 5, monthUsd: 20, fetchImpl: async () => ({ ok: false, text: async () => '' }), log: () => {} });
+    const M5 = rdp('lost_judge.json');
+    const q5 = JSON.parse(fs.readFileSync(path.join(dir5, ...JC.QUEUE.split('/')), 'utf8'));
+    check('(c) 比べる元が無く候補が 4 本以上なら判断しない（書かない・Opus を呼ばない・待ち行列に残す）・3 本以下なら判断する',
+      !M5[`70|${LAW}|4`] && q5.items[`70|${LAW}|4`].tries === 1 && M5[`71|${LAW}|4`] && opus5 === 2 && res5.left === 1, { M5, q5, res5, opus5 });
+
+    // 候補が多くても切り捨てない（本当の後継が後ろにあっても残る）・GONE_TARGETS_MAX より多ければ保留
+    const big = (n) => { const fin = {}, lin = {}; for (let i = 1; i <= n; i++) { fin[i + 100] = `Q${i}`; lin[`Q${i}`] = [{ date: '2022-10-01', law: ACT, op: '新しい規定', num: String(i + 100) }]; } return { final: fin, lineage: lin }; };
+    const one = [gone('40', [{ k: 'replaced', d: '2022-10-01', law: ACT }])];
+    const r130 = JC.findQueueItems(new Map(), new Map([[LAW, big(130)]]), one, {});
+    check('(c) 候補 130 本はすべて待ち行列に（130 本目も残る）', r130.items[`40|${LAW}|4`].targets.length === 130 && r130.items[`40|${LAW}|4`].targets.includes(`${LAW}|230`));
+    const rMany = JC.findQueueItems(new Map(), new Map([[LAW, big(JC.GONE_TARGETS_MAX + 1)]]), one, {});
+    check('(c) 候補が GONE_TARGETS_MAX より多ければ入れずに保留（数える）', !Object.keys(rMany.items).length && rMany.held.gone_many === 1, rMany.held);
   }
 
   // ---------------------------------------------------------------- 判例の逆引きの 301 件目以降（lib/links_more.cjs・2026-10-18）

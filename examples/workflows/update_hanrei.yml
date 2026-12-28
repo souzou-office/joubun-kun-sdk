@@ -31,6 +31,10 @@ on:
         description: 'mode=restore のとき戻す反映の run_id（反映の Issue に書いてある。例 12345678901-1）'
         type: string
         default: ''
+      stale_retry:
+        description: '（自動用）反映の前に本番が変わっていたため、prepare からやり直した回。手では付けない'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -179,6 +183,10 @@ jobs:
       health_code: ${{ steps.health.outputs.code }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
+      issues: write
+      actions: write   # 下の「prepare からやり直す」でこのワークフローを流す
     steps:
       - uses: actions/checkout@v5
         with:
@@ -203,12 +211,19 @@ jobs:
           # 見直す対象がある回（初回を含む）は、オーナーの「反映」コメント（approve ジョブを通ったもの）から来たときだけ書ける
           HANREI_APPROVED: ${{ github.event_name == 'issue_comment' && '1' || '0' }}
         run: node scripts/hanrei/weekly/run.cjs apply
+      # 法令の反映の後の条の系譜の作り直し（update_lineage.yml・約 4 時間）が動いている間に prepare すると、apply は作り直しが終わるのを待ってから動き、
+      # hanrei_v2 が変わっているので書かずに止まる（2026-12-27）。1 回だけ prepare からやり直す。やり直しの回もまた止まったら Issue で知らせる
+      - name: 反映の前に本番が変わっていたら、prepare からやり直す（自動の回だけ・1 回だけ・何も書いていない）
+        id: again
+        if: ${{ failure() && steps.apply.outputs.stale == 'true' && github.event_name != 'issue_comment' && github.event.inputs.stale_retry != 'true' }}
+        run: gh api -X POST "repos/${{ github.repository }}/actions/workflows/update_hanrei.yml/dispatches" -f ref=main -f 'inputs[mode]=prepare' -f 'inputs[stale_retry]=true'
       - name: 結果を知らせる（失敗したときだけ Issue。要確認の Issue から流したときはそこに書いて閉じる）
-        if: ${{ always() }}
+        if: ${{ always() && steps.again.outcome != 'success' }}
         env:
           OWNER: ${{ github.repository_owner }}
           ISSUE: ${{ steps.pick.outputs.issue }}
           OUTCOME: ${{ steps.apply.outcome }}
+          STALE: ${{ steps.apply.outputs.stale }}
         run: |
           DATE=$(TZ=Asia/Tokyo date +%Y-%m-%d)
           LOG="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
@@ -225,7 +240,9 @@ jobs:
               echo ""
               echo "**判例データの反映に失敗しました。** ログ: $LOG"
               echo ""
+              if [ "$STALE" = "true" ]; then echo "準備の後に本番のデータが変わっていたので、書く前に止めました（R2・Vectorize には何も書いていません。戻す必要はありません）。Actions → Update hanrei data → Run workflow（Branch: main・mode=prepare）で流し直してください。"; else
               echo "途中まで書いた分は、Actions の Update hanrei data を mode=restore・restore_run_id=$RID で実行すると戻せます（main のコードで動く）。この Issue の URL を Claude に渡してください。"
+              fi
             } > /tmp/issue_body.md
             if [ -n "$ISSUE" ]; then gh issue comment "$ISSUE" --body-file /tmp/issue_body.md; else gh issue create --title "判例データ更新 $DATE: 反映に失敗" --body-file /tmp/issue_body.md --label hanrei-update --assignee "$OWNER"; fi
           fi

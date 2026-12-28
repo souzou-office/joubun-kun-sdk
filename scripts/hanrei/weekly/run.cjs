@@ -653,6 +653,12 @@ function sameVector(a, b) {
   return d / Math.sqrt(na * nb) >= 0.9999;
 }
 
+// prepare の後に本番が変わっていた（まだ何も書いていない）。ワークフローはこの印（step の出力 stale）を見て、自動の回なら prepare から 1 回だけやり直す
+function staleError(msg) {
+  if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, 'stale=true\n');
+  return new Error(msg);
+}
+
 async function apply() {
   assertWriteContext('apply');
   const m = readJson(path.join(STATE_DIR, 'manifest.json'), null);
@@ -678,10 +684,10 @@ async function apply() {
   for (const k of keys) {
     const buf = await r2.get(k);
     current.set(k, buf);
-    if (sha(buf) !== m.files[k].sha_before) throw new Error(`prepare の後に ${k} が変わった（${m.files[k].sha_before ? 'hash が違う' : '無かったものがある'}）。書かずに止める。prepare からやり直す`);
+    if (sha(buf) !== m.files[k].sha_before) throw staleError(`prepare の後に ${k} が変わった（${m.files[k].sha_before ? 'hash が違う' : '無かったものがある'}）。書かずに止める。prepare からやり直す`);
   }
   const stateBuf = await r2.get(STATE_KEY);
-  if (sha(stateBuf) !== (m.state_sha_before ?? null)) throw new Error(`prepare の後に台帳（${STATE_KEY}）が変わった（別の反映が先に入った）。書かずに止める。prepare からやり直す`);
+  if (sha(stateBuf) !== (m.state_sha_before ?? null)) throw staleError(`prepare の後に台帳（${STATE_KEY}）が変わった（別の反映が先に入った）。書かずに止める。prepare からやり直す`);
   // 2. 退避（R2 のファイル・今の台帳・上書きするベクトル）。1 件でも失敗したら書き始めない
   const existingVecs = vectors.length ? await vec.getByIds(vectors.map((v) => v.id)) : [];
   // after: 書いた後の中身の hash。restore は「今の R2 がこの回の書いた直後のまま」のときだけ戻す（後の更新を消さない）

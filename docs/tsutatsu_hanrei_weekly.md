@@ -94,6 +94,7 @@ apply
 - 作業中の印は R2 の条件付き書き込み（S3 API の `If-None-Match: *`。`scripts/update/lib/r2.cjs` の `putIfAbsent`）で取る。Actions と手元の実行が同時でも取れるのは 1 つだけ。取った後にファイルと台帳の hash を照らし、外すのは自分の token のときだけ。書き始める前に止めたときは外す
 - 印には段階（phase）がある。apply は 'backup'（退避中・本番はまだ）→ 'writing'（本番を書き始めた）。'backup' のまま残っていれば（退避の途中で強制終了など）本番は変わっていないので、mode=restore で印だけ外せる（退避が無くても）
 - apply は書き始める前に反映中の印（R2 `update_state/hanrei_apply_inprogress.json`）を置き、台帳まで書き終えたら消す。restore も書き始める前に「戻し中」の印を置き、全部戻し終えたら消す。途中で落ちて印が残っていれば、次の prepare・apply は止まる（書きかけ・戻しかけを前提に進めない）。同じ回の restore はやり直せ、別の回の restore は印が残っている間は拒む
+- prepare の後に本番が変わっていたら（法令の反映の後の条の系譜の作り直しと重なったときなど）、apply は何も書かずに止まり、自動の回なら prepare から 1 回だけやり直す（`stale_retry`。2026-12-27 に重なって止まったため）。やり直しの回もまた止まったら Issue で知らせる。オーナーの「反映」から来た回はやり直さず Issue に書く
 - 止めた回（blockers 付き）の成果物は途中までしか作らないので、強制反映（force）の道は作らない。原因を直して prepare からやり直す
 - 戻す: Actions の `mode=restore`・`restore_run_id`（main のコードで動く）。各ファイルとベクトルが「その回の書いた後」か「書く前」（apply が途中で落ちた）のままのときだけ戻し、後に別の反映が入っていれば何も書かずに止まる（ベクトルは float32 で返るので metadata の一致と cosine 0.9999 以上で比べる）。戻す元（退避のファイル・ベクトル）は書き戻しの前に全部読み、書く前の hash や上書きした id と合わなければ何も書かずに止まる。戻す直前の中身（ファイル・ベクトル）も `pre_restore_*` に控える。消すのはその回に新しく足したベクトルだけで、上書きした既存のベクトルは退避の値で上書きする（途中で落ちても restore をやり直せば戻る）
 - 確かめ: `HANREI_PYTHON=<pdfplumber と reportlab の入った python> node scripts/hanrei/weekly/check_weekly.cjs`（¥0。偽の裁判所・R2・Vectorize・埋め込み。54 項目）

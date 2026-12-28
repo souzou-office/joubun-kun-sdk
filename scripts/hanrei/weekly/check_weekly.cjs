@@ -255,7 +255,11 @@ function run(args, env) {
   const lk = path.join(r2dir, 'hanrei_v1', 'court_names.json');
   const keep = fs.readFileSync(lk);
   fs.writeFileSync(lk, JSON.stringify(['誰かが書き換えた']));
-  r = await run(['apply'], env);
+  const ghOut = path.join(r2dir, '..', `gh_output_${process.pid}.txt`);
+  fs.writeFileSync(ghOut, '');
+  r = await run(['apply'], { ...env, GITHUB_OUTPUT: ghOut });
+  check('そのとき step の出力に stale=true を書く（ワークフローが prepare から 1 回だけやり直す印）', fs.readFileSync(ghOut, 'utf8') === 'stale=true\n');
+  fs.rmSync(ghOut);
   check('prepare の後に R2 が変わっていたら apply は書かずに止まる・取った印は外す', r.code !== 0 && /変わった/.test(r.out) && !fs.existsSync(path.join(r2dir, 'hanrei_v1', 'cases_0950.json')) && !fs.existsSync(path.join(r2dir, 'update_state', 'hanrei_apply_inprogress.json')));
   fs.writeFileSync(lk, keep);
 

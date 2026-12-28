@@ -174,9 +174,9 @@ function fakeApi(opts = {}) {
     const api = {
       async article(l, a) { return { law: l, art: a, title: `法第${a}条`, caption: a === '5' ? '（発信者情報の開示請求）' : '（意見の聴取）', text: a === '5' ? '発信者情報の開示を請求することができる。' : '意見を聴かなければならない。' }; },
       // 判例 10 は 2 回とも 5 条（1 回目 [1]・2 回目 A）。判例 20 は 1 回目 5 条・2 回目 6 条（食い違い）
-      async opus(sys, body) { bodies.push(body); const one = /評釈/.test(sys); const c20 = /東京地方裁判所/.test(body); const first = /\[1\] 法第5条/.test(body) || /\(A\) 法第5条/.test(body);
+      async opus(sys, body) { bodies.push(body); const one = /評釈/.test(sys); const c20 = /東京地方裁判所/.test(body); const first = /\[1\] 法第5条/.test(body) || /\(C1\) 法第5条/.test(body);
         if (!one) return { text: JSON.stringify({ misread: false, applies: [first ? '1' : '2'], premise_changed: false, reason: '開示請求の規律を受け継ぐ' }), usd: 0.02 };
-        return { text: JSON.stringify({ misread: false, select: [c20 ? (first ? 'B' : 'A') : (first ? 'A' : 'B')], why: '同じ論点' }), usd: 0.02 }; },
+        return { text: JSON.stringify({ misread: false, select: [c20 ? (first ? 'C2' : 'C1') : (first ? 'C1' : 'C2')], why: '同じ論点' }), usd: 0.02 }; },
     };
     const res = await JC.runQueue({ r2: new R2({ fakeDir: dir }), api, runUsd: 5, monthUsd: 20, fetchImpl: async () => ({ ok: false, text: async () => '' }), log: () => {} });
     const rdp = (f) => JSON.parse(fs.readFileSync(path.join(pol, f), 'utf8'));
@@ -210,6 +210,43 @@ function fakeApi(opts = {}) {
     const nk = qk[`95|${LAW}|4`];
     check('(c) 待っていた (c) が同じキーの書き換えの判断し直しになったら種類ごと置き換える', nk.kind === 'rewrite' && nk.target === `${LAW}|4` && !nk.targets && !nk.tries && nk.event[1] === 'Y' && nk.added === '2026-12-01' && mk.refreshed === 1 && mk.removed === 0, { qk, mk });
 
+    // 候補が 4 本以上: 字の近い 3 本は本文ごと、残りは見出しと書き出しだけを全部見せる。字の近さで下に来た本当の後継（5 本目）も選べる
+    const dir7 = path.join(TMP, 'r2g7');
+    const put7 = (k, v) => { const p = path.join(dir7, ...k.split('/')); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, JSON.stringify(v)); };
+    const five = ['5', '6', '7', '8', '9'].map((a) => `${LAW}|${a}`);
+    put7(JC.QUEUE, { v: 1, items: { [`96|${LAW}|4`]: { cid: '96', kind: 'gone', from: { lawId: LAW, art: '4', ver: '2013-05-26' }, targets: five, event: ['2022-10-01', ACT], added: '2026-12-28' } } });
+    put7('hanrei_v1/cases_0000.json', { 96: { id: '96', court: 'X', dateIso: '2015-01-01', sections: [{ text: '法4条1項に基づく発信者情報の開示請求' }] } });
+    fs.writeFileSync(path.join(pol, 'lost_judge.json'), '{}');
+    fs.writeFileSync(path.join(pol, 'lost_judge2.json'), '{}');
+    const long = 'あ'.repeat(200);
+    const bodies7 = [];
+    const api7 = {
+      // 5〜8 条は判決の言葉（発信者情報の開示請求）と字が近い、9 条（本当の後継）は字が遠い
+      async article(l, a) { return { law: l, art: a, title: `法第${a}条`, caption: a === '9' ? '（提供命令）' : '（発信者情報の開示請求）', text: a === '9' ? `裁判所は、提供を命ずることができる。${long}` : `発信者情報の開示を請求することができる。${a}${long}` }; },
+      async opus(sys, body) { bodies7.push(body); const one = /評釈/.test(sys);
+        const i9 = (one ? /\(C(\d)\) 法第9条/ : /\[(\d)\] 法第9条/).exec(body)[1];
+        return { text: one ? JSON.stringify({ misread: false, select: [`C${i9}`], why: '提供命令の規律を受け継ぐ' }) : JSON.stringify({ misread: false, applies: [i9], premise_changed: false, reason: '同じ' }), usd: 0.02 }; } };
+    await JC.runQueue({ r2: new R2({ fakeDir: dir7 }), api: api7, runUsd: 5, monthUsd: 20, fetchImpl: async () => ({ ok: false, text: async () => '' }), log: () => {} });
+    const L17 = rdp('lost_judge.json'), L27 = rdp('lost_judge2.json'), k7 = `96|${LAW}|4`;
+    const b7 = bodies7[0] || '';
+    const at9 = b7.indexOf('[5] 法第9条');
+    check('(c) 候補が多いとき: 字の近い 3 本は本文ごと・残りは見出しと書き出しだけで全部並べ、5 本目の本当の後継も 2 回とも選べば載せる',
+      bodies7.length === 2 && at9 > 0 && !b7.slice(at9).includes(long.slice(0, 80)) && /残り 2 本は見出しと書き出しだけ/.test(b7) && (b7.match(new RegExp(long, 'g')) || []).length === 3
+      && /\(C5\) 法第9条/.test(bodies7[1]) && L17[k7].applies.join() === `${LAW}|9` && L27[k7].applies.join() === `${LAW}|9`, { b7: b7.slice(-900), L17, L27 });
+    // 2 回目の記号は C1・C2…（前の A・B は読まない）
+    const r7b = await JC.judgeGone({ cid: '97', kind: 'gone', from: { lawId: LAW, art: '4' }, event: ['2022-10-01', ACT] },
+      { rec: {}, text: '', oldText: '', cands: [{ t: `${LAW}|5`, cur: { title: '法第5条', caption: '', text: '' } }],
+        api: { async opus(sys) { return { text: /評釈/.test(sys) ? '{"misread":false,"select":["A"]}' : '{"misread":false,"premise_changed":false,"applies":["1"]}', usd: 0.01 }; } } });
+    // 費用の見込み: 見出しだけの候補の分を足し、足りなければ呼ばずに止める
+    const many = Array.from({ length: 103 }, (_, i) => `${LAW}|${100 + i}`);
+    const dir8 = path.join(TMP, 'r2g8');
+    const put8 = (k, v) => { const p = path.join(dir8, ...k.split('/')); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, JSON.stringify(v)); };
+    put8(JC.QUEUE, { v: 1, items: { [`98|${LAW}|4`]: { cid: '98', kind: 'gone', from: { lawId: LAW, art: '4' }, targets: many, event: ['2022-10-01', ACT], added: '2026-12-28' } } });
+    let opus8 = 0;
+    const res8 = await JC.runQueue({ r2: new R2({ fakeDir: dir8 }), api: { async article() { return null; }, async opus() { opus8++; return { text: '{}', usd: 0 }; } }, runUsd: 0.1, monthUsd: 20, fetchImpl: async () => ({ ok: false, text: async () => '' }), log: () => {} });
+    check('(c) 2 回目の記号は C1 の形だけ読む・費用の見込みに見出しだけの候補の分を足す（103 本で $0.14・1 回 $0.1 なら呼ばずに止める）',
+      r7b.invalid === true && Math.abs(JC.itemEstUsd({ kind: 'gone', targets: many }) - 0.14) < 1e-9 && JC.itemEstUsd({ kind: 'rewrite' }) === 0.08 && res8.stopped === 'run_budget' && opus8 === 0, { r7b, res8, opus8 });
+
     // 矛盾した答え（「改正で判断の前提が変わった」と言いながら候補を選んだ）は、2 回とも同じ条を選んでも載せない（食い違い＝確認待ち）
     const dir6 = path.join(TMP, 'r2g6');
     const put6 = (k, v) => { const p = path.join(dir6, ...k.split('/')); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, JSON.stringify(v)); };
@@ -218,8 +255,8 @@ function fakeApi(opts = {}) {
     fs.writeFileSync(path.join(pol, 'lost_judge.json'), '{}');
     fs.writeFileSync(path.join(pol, 'lost_judge2.json'), '{}');
     const api6 = { article: api.article,
-      async opus(sys, body) { const first = /\[1\] 法第5条/.test(body) || /\(A\) 法第5条/.test(body);
-        return { text: /評釈/.test(sys) ? JSON.stringify({ misread: false, select: [first ? 'A' : 'B'], why: '同じ論点' }) : JSON.stringify({ misread: false, applies: [first ? '1' : '2'], premise_changed: true, reason: '改正で要件が変わった' }), usd: 0.02 }; } };
+      async opus(sys, body) { const first = /\[1\] 法第5条/.test(body) || /\(C1\) 法第5条/.test(body);
+        return { text: /評釈/.test(sys) ? JSON.stringify({ misread: false, select: [first ? 'C1' : 'C2'], why: '同じ論点' }) : JSON.stringify({ misread: false, applies: [first ? '1' : '2'], premise_changed: true, reason: '改正で要件が変わった' }), usd: 0.02 }; } };
     const logs6 = [];
     const res6 = await JC.runQueue({ r2: new R2({ fakeDir: dir6 }), api: api6, runUsd: 5, monthUsd: 20, fetchImpl: async () => ({ ok: false, text: async () => '' }), log: (m) => logs6.push(m) });
     const L16 = rdp('lost_judge.json'), L26 = rdp('lost_judge2.json'), k6 = `80|${LAW}|4`;
@@ -230,7 +267,7 @@ function fakeApi(opts = {}) {
     // premise_changed の無い答えは形が欠けた扱い（判断しない）
     const r6b = await JC.judgeGone({ cid: '81', kind: 'gone', from: { lawId: LAW, art: '4' }, event: ['2022-10-01', ACT] },
       { rec: {}, text: '', oldText: '', cands: [{ t: `${LAW}|5`, cur: { title: '法第5条', caption: '', text: '' } }],
-        api: { async opus(sys) { return { text: /評釈/.test(sys) ? '{"misread":false,"select":["A"]}' : '{"misread":false,"applies":["1"]}', usd: 0.01 }; } } });
+        api: { async opus(sys) { return { text: /評釈/.test(sys) ? '{"misread":false,"select":["C1"]}' : '{"misread":false,"applies":["1"]}', usd: 0.01 }; } } });
     // 改正の判断し直し（1 候補）でも同じ: 矛盾した 1 回目は選ばなかった扱い
     const r6c = await JC.judgeItem({ cid: '82', kind: 'rewrite', from: { lawId: LAW, law: '法', art: '4' }, target: `${LAW}|4`, event: ['2022-10-01', ACT] },
       { rec: {}, text: '', oldText: '', cur: { title: '法第4条', caption: '', text: '' },
@@ -288,7 +325,7 @@ function fakeApi(opts = {}) {
     fs.writeFileSync(path.join(pol, 'lost_judge.json'), '{}');
     let art5 = 0, opus4 = 0;
     const api4 = { async article(l, a) { if (a === '5' && art5++ === 0) return null; return { law: l, art: a, title: `法第${a}条`, caption: '', text: '…' }; },
-      async opus(sys) { opus4++; return { text: /評釈/.test(sys) ? '{"misread":false,"select":["A"],"why":"同じ"}' : '{"misread":false,"premise_changed":false,"applies":["1"],"reason":"同じ"}', usd: 0.01 }; } };
+      async opus(sys) { opus4++; return { text: /評釈/.test(sys) ? '{"misread":false,"select":["C1"],"why":"同じ"}' : '{"misread":false,"premise_changed":false,"applies":["1"],"reason":"同じ"}', usd: 0.01 }; } };
     const res4 = await JC.runQueue({ r2: new R2({ fakeDir: dir4 }), api: api4, runUsd: 5, monthUsd: 20, fetchImpl: async () => ({ ok: false, text: async () => '' }), log: () => {} });
     const M4 = rdp('lost_judge.json');
     const q4 = JSON.parse(fs.readFileSync(path.join(dir4, ...JC.QUEUE.split('/')), 'utf8'));

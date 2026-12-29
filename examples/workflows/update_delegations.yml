@@ -34,6 +34,10 @@ on:
         description: 'mode=build のとき全法令をやり直す（初回と同じ。見直す対象になる）'
         type: boolean
         default: false
+      laws:
+        description: 'mode=build のとき、変わっていなくてもやり直す法令 ID（カンマ区切り。判定を直したあとにその法令だけ本番を直す）'
+        type: string
+        default: ''
       restore_run_id:
         description: 'mode=restore のとき戻す反映の run_id（反映の結果に書いてある。例 12345678901-1）'
         type: string
@@ -82,6 +86,7 @@ jobs:
         id: build
         env:
           DELEG_FULL: ${{ github.event.inputs.full == 'true' && '1' || '' }}
+          DELEG_LAWS: ${{ github.event.inputs.laws || '' }}
         run: |
           set +e
           node --max-old-space-size=12000 scripts/delegation/weekly/run.cjs build

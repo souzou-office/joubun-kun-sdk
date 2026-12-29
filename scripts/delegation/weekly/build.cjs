@@ -54,6 +54,48 @@ function prodPrefixes() {
 }
 
 // 委任の強さの内訳（見直す対象の判断用）
+// 法令の今の版の施行日（台帳の amendment_enforcement_date。無ければ改正 ID の日付）。'YYYY-MM-DD' か null
+function enforcedOn(ledger, id) {
+  const e = ledger && ledger.laws && ledger.laws[id];
+  if (!e) return null;
+  if (e.amendment_enforcement_date) return String(e.amendment_enforcement_date).slice(0, 10);
+  const m = String(e.law_revision_id || '').match(/_(\d{4})(\d{2})(\d{2})_/);
+  return m ? `${m[1]}-${m[2]}-${m[3]}` : null;
+}
+// 本則の条の番号（"39_6" の形。refs の target_article と同じ）
+function mainArticleNums(law, lib) {
+  return new Set(lib.markProvisions(law.articles || []).filter((a) => a.provision === 'main' && a.number).map((a) => String(a.number)));
+}
+// 親の本則に無い条を引く参照元の法令 → 引いている無い条の番号（参照元は older(src) が真のものだけ）
+function missingCites(lines, arts, older) {
+  const bad = new Map();
+  for (const e of lines) {
+    const t = e.ref && e.ref.type === 'external' ? e.ref.target_article : null;
+    if (!t || arts.has(String(t)) || !older(e.src)) continue;
+    if (!bad.has(e.src)) bad.set(e.src, []);
+    bad.get(e.src).push(e);
+  }
+  return bad;
+}
+// その参照が子の本則の文にあるか。refs の鍵は附則の条と本則の条で同じ番号になる（附則は昔の条番号のまま残るので古さの印にしない）。
+// 02 の locateSentence と同じく、条・項・号と文の中の位置（start・end）で引いた文字がそろう文を探す。
+// 引いた文字の後ろが「の二」などの枝番なら別の条の引用（「第七条」⊂「第七条の二」）。附則の文にも同じ位置でそろうなら、どちらの引用か決められないので本則としない
+function citedInMain(childLaw, e, lib) {
+  const num = String(e.key || '').slice(String(e.src).length + 4);   // "{src}_Art{num}"
+  const ref = e.ref || {};
+  if (!num || !ref.text || typeof ref.start !== 'number' || typeof ref.end !== 'number') return false;
+  let main = false, suppl = false;
+  for (const s of lib.walkSentences(childLaw)) {
+    if (String(s.article) !== num) continue;
+    if (ref.paragraph != null && s.paragraph !== ref.paragraph) continue;
+    if (ref.item != null ? s.item !== ref.item : s.item !== null) continue;
+    if (s.text.substring(ref.start, ref.end) !== ref.text) continue;
+    if (/^の[一二三四五六七八九十百千]/.test(s.text.slice(ref.end))) continue;
+    if (s.provision === 'main') main = true; else suppl = true;
+  }
+  return main && !suppl;
+}
+
 function statusCounts(slim) {
   const c = {};
   for (const arr of Object.values((slim && slim.articles) || {})) for (const d of arr) c[d.status] = (c[d.status] || 0) + 1;
@@ -82,6 +124,10 @@ async function build({ out, rid }) {
   if (lock) report.blockers.push(`前回の委任先の${lock.kind === 'restore' ? '戻し' : '反映'}（run ${lock.run_id}・${lock.phase}・${lock.started_at} 開始）が途中で止まっている（${APPLY_LOCK_KEY} が残っている）。Actions の Update delegations を mode=restore・restore_run_id=${lock.run_id} で戻してから流し直す`);
   const ledgerBuf = await r2.get(LEDGER_KEY);
   if (!ledgerBuf) throw new Error(`法令の台帳 ${LEDGER_KEY} が無い。書かずに止める`);
+  // 台帳は古い政省令の見分け（法令ごとの今の版の施行日）にも使う。読めないまま進めると見分けが黙って効かなくなるので止める
+  let ledger;
+  try { ledger = JSON.parse(ledgerBuf.toString('utf8')); } catch (e) { throw new Error(`法令の台帳 ${LEDGER_KEY} が JSON として読めない（${e.message}）。書かずに止める`); }
+  if (!ledger || typeof ledger !== 'object' || !ledger.laws || typeof ledger.laws !== 'object') throw new Error(`法令の台帳 ${LEDGER_KEY} に laws が無い。書かずに止める`);
   // 法令の週次の反映中（条文・refs が書きかけ）なら比べない。印は反映が全部通ってから外れる
   const lawMark = await r2.getJson(LAWS_APPLY_MARK);
   if (lawMark) report.blockers.push(`法令の週次の反映（run ${lawMark.run_id}・${lawMark.mode}・${lawMark.started_at} 開始）が途中（${LAWS_APPLY_MARK} が残っている）。条文・refs が書きかけなので比べない。法令の週次を流し直して反映を終えてから流す`);
@@ -185,6 +231,12 @@ async function build({ out, rid }) {
   // 前の回に紐付けに失敗した法令は、変わっていなくても必ずやり直す（通るまで。子が変わってやり直した親が落ちた場合も、親の印は変わらないので、ここで拾う）
   const retry = ((state && state.failed) || []).filter((id) => lawsNow.has(id));
   for (const id of retry) recompute.add(id);
+  // 手で指定した法令（DELEG_LAWS・カンマ区切り）も、変わっていなくてもやり直す（判定を直したあとに、その法令だけ本番を直すため）
+  const extra = (process.env.DELEG_LAWS || '').split(',').map((x) => x.trim()).filter(Boolean);
+  const extraBad = extra.filter((id) => !lawsNow.has(id));
+  if (extraBad.length) throw new Error(`DELEG_LAWS に今の条文に無い法令がある（${extraBad.join('、')}）。書かずに止める`);
+  for (const id of extra) recompute.add(id);
+  if (extra.length) report.notes.push(`手で指定した法令 ${extra.length} もやり直す: ${extra.join('、')}`);
   if (retry.length) report.notes.push(`前の回に紐付けに失敗した法令 ${retry.length} をやり直す: ${retry.slice(0, 10).join('、')}${retry.length > 10 ? ' ほか' : ''}`);
   report.notes.push(full ? `全法令をやり直す（${state ? 'DELEG_FULL=1' : '初回: 状態の控えが無い'}）: ${lawsNow.size} 法令` : `条文か refs が変わった法令 ${changed.length}・それが引く法令を足して ${recompute.size} 法令をやり直す`);
   if (full) report.review.push(state ? '全法令のやり直し（DELEG_FULL=1）' : `初回: 状態の控え（${STATE_KEY}）が無いので全法令をやり直し、今の本番（PC で作ったもの）と比べた`);
@@ -207,11 +259,36 @@ async function build({ out, rid }) {
   await fetchMany(parents);
   const kids = new Set();
   const titleIdx = lib.lawTitleIndex();
+  const stale = [];
+  const prevStale = (state && Array.isArray(state.stale)) ? state.stale : [];
   for (const p of parents) {
     const f = path.join(REVND, `${p}.ndjson`);
-    const lines = fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+    let lines = fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
     // 00 と同じ形の逆引き（参照元の法令の順にそろえる）
     lines.sort((a, b) => (a.src < b.src ? -1 : a.src > b.src ? 1 : 0));
+    // 親が改正されたのに、親を引く政省令の e-Gov の本文がまだ改正前（e-Gov は改正後の政省令を後から載せる）だと、政省令は旧い条番号で親を引く。
+    // そのまま紐付けると、繰り上がった別の条に受け皿が付く（2026-12-28。高圧ガス保安法 12/21 の改正で旧第39条の17 → 第39条の6。
+    // 施行令は 12/21 の版が e-Gov に載ったが、冷凍保安規則などは 12/17 の版のまま法第三十九条の二十七などの旧番号で引いていた）。
+    // 子の今の版の施行日が親の今の版より前で、子の本則が親の本則に無い条を引くなら、子は古いとみなし、この親の紐付けに使わない。
+    // 子の改正後の本文が載れば（施行日が親と同じか後になる）子の条文と refs が変わり、この親もやり直される
+    const bad = new Map();
+    const dP = enforcedOn(ledger, p);
+    if (got.has(p) && dP) {
+      const arts = mainArticleNums(JSON.parse(fs.readFileSync(path.join(FETCHED, `${p}.json`), 'utf8')), lib);
+      const cand = missingCites(lines, arts, (src) => { const dC = enforcedOn(ledger, src); return !!dC && dC < dP; });
+      await fetchMany([...cand.keys()]);
+      for (const [src, es] of cand) {
+        if (!got.has(src)) continue;
+        const child = JSON.parse(fs.readFileSync(path.join(FETCHED, `${src}.json`), 'utf8'));
+        const nums = [...new Set(es.filter((e) => citedInMain(child, e, lib)).map((e) => String(e.ref.target_article)))].sort();
+        if (nums.length) bad.set(src, nums);
+      }
+    }
+    if (bad.size) {
+      const known = new Set(prevStale.filter((s) => s.parent === p).map((s) => s.child));
+      for (const [src, nums] of bad) stale.push({ parent: p, child: src, child_on: enforcedOn(ledger, src), parent_on: dP, missing: nums, fresh: !known.has(src) });
+      lines = lines.filter((e) => !bad.has(e.src));
+    }
     fs.writeFileSync(path.join(REV, `${p}.json`), JSON.stringify(lines));
     for (const e of lines) kids.add(e.src);
     if (got.has(p)) {
@@ -221,6 +298,10 @@ async function build({ out, rid }) {
   }
   await fetchMany([...kids]);
   report.notes.push(`条文を取った法令 ${got.size}（やり直す親 ${parents.length}・参照元と専属の子 ${kids.size}）`);
+  const staleText = (arr) => arr.slice(0, 10).map((s) => `${s.parent}（${s.parent_on}）← ${s.child}（${s.child_on}・無い条 ${s.missing.slice(0, 5).join('・')}${s.missing.length > 5 ? ' ほか' : ''}）`).join('、') + (arr.length > 10 ? ' ほか' : '');
+  const freshStale = stale.filter((s) => s.fresh), keptStale = stale.filter((s) => !s.fresh);
+  if (freshStale.length) report.review.push(`改正された法令を、まだ古い条番号で引いている政省令 ${freshStale.length} 組（政省令の版の施行日が法令の版より前で、法令の本則に無い条を引く。e-Gov に改正後の本文がまだ無いと思われる。その政省令はこの法令の受け皿に使わず、政省令の本文が変わったらやり直す。e-Gov で政省令の新しい版が無いこと・無い条が改正で消えた条であることを確かめる）: ${staleText(freshStale)}`);
+  if (keptStale.length) report.notes.push(`前の回から古いままの政省令 ${keptStale.length} 組（受け皿に使わない）: ${staleText(keptStale)}`);
 
   // ---- 6. 紐付け（01 → 02 → 07 の slimLaw）と本番との比べ
   const nowOf = new Map(), errors = [];
@@ -287,7 +368,12 @@ async function build({ out, rid }) {
 
   // ---- 9. 状態の控え（反映したら置く）。印は今の値。紐付けに失敗した法令は failed に残し、次の回に必ずやり直す（通ったら外れる）
   const failedIds = [...new Set(errors.map((e) => e.split('（')[0]))].sort();
+  // 古い政省令の組: 今回やり直した親の分は今回の判定、やり直さなかった親の分は前の回のまま持ち越す（子が変われば親はやり直されるので、ここに来るのは子も親も変わっていない組）
+  const parentSet = new Set(parents);
+  const staleNext = [...stale.map(({ fresh, ...s }) => s), ...prevStale.filter((s) => !parentSet.has(s.parent) && lawsNow.has(s.parent) && lawsNow.has(s.child))]
+    .sort((a, b) => (a.parent + a.child < b.parent + b.child ? -1 : 1));
   const nextState = { law_sigs: {}, refs_sigs: {}, targets: {}, failed: failedIds };
+  if (staleNext.length) nextState.stale = staleNext;
   for (const id of new Set([...lawsNow, ...Object.keys(refsSig)])) {
     nextState.law_sigs[id] = lawSig[id] || null;
     nextState.refs_sigs[id] = refsSig[id] || null;

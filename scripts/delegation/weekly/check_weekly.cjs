@@ -253,6 +253,83 @@ async function main() {
   r = await run(['apply'], { DELEG_ARTICLES_PREFIX: 'arts2' }, w.out);
   check('条文のプレフィックスだけ変わった → 書かない', r.code !== 0 && /条文か refs のプレフィックスが変わった/.test(r.out), r.out.slice(-400));
 
+  console.log('\n# 10. 親の条番号が繰り上がったのに、子（施行規則）の e-Gov の版がまだ改正前で古い条番号で引く → その子を受け皿に使わない（2026-12-28 高圧ガス保安法）');
+  {
+    const OTHER10 = 'この法律は、検査の台帳について定める。';
+    // 台帳: 法令ごとの今の版の施行日（親より前の版の子だけを疑う）
+    const setLedger = (dates) => putR2('update_state/sync_state.json', { laws: Object.fromEntries(Object.entries(dates).map(([id, d]) => [id, { law_revision_id: `${id}_${d.replace(/-/g, '')}_X`, amendment_enforcement_date: d }])), n: ++ledgerN });
+    const D0 = '2026-01-01', D1 = '2026-12-17', D2 = '2026-12-21';
+    const ruleArts = (a1, a2, suppl) => [art('1', '第一条', [para('1', [sent(a1)])]), art('2', '第二条', [para('1', [sent(a2)])]), ...(suppl ? [art('1', '第一条', [para('1', [sent(suppl)])], true)] : [])];
+    const rule2Old = '法第五十条の帳簿は、電磁的記録とすることができる。';
+    const ruleSupplOld = '法第七条の規定の適用については、なお従前の例による。';   // 附則は昔の条番号のまま残る（古さの印にしない）
+    const old50 = art('50', '第五十条', [para('1', [sent('検査業者は、帳簿を備えなければならない。')])]);
+    const ext = (num, start, text) => ({ type: 'external', text, start, end: start + text.length, target_law_id: PARENT, target_article: num, paragraph: '1', item: null, sentence_index: 0 });
+    // 附則の第一条の参照も本則の第一条と同じ鍵（{RULE}_Art1）に入る（refs の作りのまま）
+    const refs10 = (ruleArt2Num, ruleArt2Text, supplRef) => {
+      const c10 = readR2J('refs/refs_chunk_000.json');
+      c10[RULE].refs = { [`${RULE}_Art1`]: [vr(RULE), ...(supplRef ? [ext('7', 1, '第七条')] : [])], [`${RULE}_Art2`]: [vr(RULE), ext(ruleArt2Num, 1, ruleArt2Text)] };
+      putR2('refs/refs_chunk_000.json', c10);
+    };
+    setRefs();
+    putLaw(PARENT, '検査業法', '令和八年法律第一号', parentArticles([old50]));
+    putLaw(RULE, '検査業法施行規則', '令和八年法務省令第一号', ruleArts(ruleText, rule2Old, ruleSupplOld));
+    putLaw(OTHER, '別の法', '令和八年法律第二号', [art('1', '第一条', [para('1', [sent(OTHER10)])])]);
+    refs10('50', '第五十条', true);
+    setLedger({ [PARENT]: D0, [RULE]: D0, [ORDER]: D0, [OTHER]: D0 });
+    w = await week(22, { approve: true });
+    check('前の週: 第四十九条 → 施行規則 第一条（確定）', w.a && w.a.code === 0 && prodLaw(PARENT).articles['49'][0].status === 'confirmed', (w.a && w.a.out.slice(-400)) + JSON.stringify(w.m && w.m.review));
+    // 改正: 第七条が削られて繰り上がる（第七条 → 第六条・第四十九条 → 第四十八条・第五十条は無くなる）。第四十九条は別の規定になり、同じ「法務省令で定める者」を持つ
+    const renumbered = [
+      art('6', '第六条', [para('1', [sent('検査業者は、政令で定める期間内に届け出なければならない。')])]),
+      art('7_2', '第七条の二', [para('1', [sent('検査業者は、検査の台帳を保存しなければならない。')])]),
+      art('48', '第四十八条', [para('1', [sent('検査業者は、届け出なければならない。')]), para('2', [sent('前項の届出は、法務省令で定める者を経由してすることができる。')])]),
+      art('49', '第四十九条', [para('1', [sent('検査業者は、報告しなければならない。')]), para('2', [sent('前項の報告は、法務省令で定める者を経由してすることができる。')])]),
+      art('1', '第一条', [para('1', [sent('この法律は、公布の日から施行する。政令で定める日から適用する。')])], true),
+    ];
+    putLaw(PARENT, '検査業法', '令和八年法律第一号', renumbered);
+    // 別の古い版の子: 本則は今ある第七条の二を引き、附則だけが削られた第七条を引く（同じ鍵・同じ位置）→ 古いとしない
+    putLaw(OTHER, '別の法', '令和八年法律第二号', [art('1', '第一条', [para('1', [sent('法第七条の二の台帳は、電磁的記録とすることができる。')])]), art('1', '第一条', [para('1', [sent('法第七条の規定は、なお効力を有する。')])], true)]);
+    { const c = readR2J('refs/refs_chunk_000.json'); c[OTHER].refs = { [`${OTHER}_Art1`]: [ext('7_2', 1, '第七条の二'), ext('7', 1, '第七条')] }; putR2('refs/refs_chunk_000.json', c); }
+    // 子も同じ週に新しい版になるが、その版（12/17）は親の版（12/21）より前で、まだ旧い条番号で引く（本物の冷凍保安規則と同じ）
+    putLaw(RULE, '検査業法施行規則', '令和八年法務省令第一号', ruleArts(ruleText, rule2Old + '（改）', ruleSupplOld));
+    setLedger({ [PARENT]: D2, [RULE]: D1, [ORDER]: D0, [OTHER]: D0 });
+    w = await week(23, { apply: false });
+    check('親が改正され、子（施行規則）の版が親より前で本則が無い条（第五十条）を引く → 見直す対象に古い政省令として出る（子もこの週に変わっていても・附則の旧番号は印にしない（本則が同じ位置で枝番の条を引いていても）・条番号を持たない参照だけの施行令は出ない）',
+      w.m && w.m.needs_review && w.m.review.some((x) => /古い条番号で引いている政省令 1 組/.test(x) && x.includes(`${PARENT}（${D2}）← ${RULE}（${D1}・無い条 50）`)), JSON.stringify(w.m && w.m.review));
+    r = await run(['apply'], { DELEG_APPROVED: '1' }, w.out);
+    const p23 = prodLaw(PARENT);
+    const ruleOn49 = (p) => !!(p && p.articles['49'] && p.articles['49'].some((d) => d.candidates.some((c) => c.law_id === RULE)));
+    check('　→ 繰り上がって別の規定になった第四十九条に、古い施行規則の受け皿を付けない・控えに古い組が残る', r.code === 0 && !ruleOn49(p23) && (readR2J('update_state/delegations/state.json').stale || []).length === 1, JSON.stringify(p23 && p23.articles) + r.out.slice(-300));
+    // 親は変わらず、施行令だけ新しい版になる（題名の関係で親をやり直す）→ 古いままの施行規則はまだ使わない（見直す対象にはしない）・施行令は使う
+    putLaw(ORDER, '検査業法施行令', '令和八年政令第一号', [art('1', '第一条', [para('1', [sent('法第六条に規定する政令で定める期間は、三十日とする。')])])]);
+    const c24 = readR2J('refs/refs_chunk_000.json'); c24[ORDER].refs = { [`${ORDER}_Art1`]: [vr(ORDER), ext('6', 1, '第六条')] }; putR2('refs/refs_chunk_000.json', c24);
+    setLedger({ [PARENT]: D2, [RULE]: D1, [ORDER]: D2, [OTHER]: D0 });
+    w = await week(24, { approve: true });
+    const p24 = prodLaw(PARENT);
+    const st24 = readR2J('update_state/delegations/state.json').stale || [];
+    check('親を別の理由でやり直しても、古いままの施行規則は使わない（前の回から分かっている組はメモだけ）・新しくなった施行令は使う', w.a && w.a.code === 0 && !ruleOn49(p24) && st24.length === 1 && st24[0].child === RULE
+      && p24.articles['6'] && p24.articles['6'][0].candidates.some((c) => c.law_id === ORDER) && w.m.notes.some((x) => /前の回から古いままの政省令 1 組/.test(x)) && !w.m.review.some((x) => /古い条番号/.test(x)), JSON.stringify({ a: p24 && p24.articles, st24, n: w.m && w.m.notes, r: w.m && w.m.review }));
+    // 何も変わらない週に、手で親を指定してやり直す（DELEG_LAWS）→ やり直したと出て、判定は同じ
+    w = await week(25, { approve: true, env: { DELEG_LAWS: PARENT } });
+    check('DELEG_LAWS で指定した法令は変わっていなくてもやり直す', w.m && w.m.notes.some((x) => x.includes(`手で指定した法令 1 もやり直す: ${PARENT}`)) && !ruleOn49(prodLaw(PARENT)), JSON.stringify(w.m && w.m.notes));
+    fs.writeFileSync(path.join(R2DIR, 'update_state', 'sync_state.json'), '{ 壊れた台帳');
+    w = await week('26a', { apply: false });
+    check('台帳が JSON として読めない → 止まる（古い政省令の見分けを黙って外さない）', w.b.code !== 0 && /台帳/.test(w.b.out) && !w.m, w.b.out.slice(-300));
+    putR2('update_state/sync_state.json', { n: ++ledgerN });
+    w = await week('26b', { apply: false });
+    check('台帳に laws が無い → 止まる', w.b.code !== 0 && /laws が無い/.test(w.b.out) && !w.m, w.b.out.slice(-300));
+    setLedger({ [PARENT]: D2, [RULE]: D1, [ORDER]: D2, [OTHER]: D0 });
+    w = await week(26, { apply: false, env: { DELEG_LAWS: 'NO_SUCH_LAW' } });
+    check('DELEG_LAWS に無い法令 → 止まる（書かない）', w.b.code !== 0 && /DELEG_LAWS/.test(w.b.out), w.b.out.slice(-300));
+    // 施行規則の改正後の版が載る（第四十八条・第四十九条を引き直す・施行日は親と同じ）→ 使う。古い組は控えから消える
+    putLaw(RULE, '検査業法施行規則', '令和八年法務省令第一号', ruleArts('法第四十八条第二項に規定する法務省令で定める者は、登記所とする。', '法第四十九条第二項に規定する法務省令で定める者は、検査協会とする。', ruleSupplOld));
+    refs10('49', '第四十九条', true);
+    setLedger({ [PARENT]: D2, [RULE]: D2, [ORDER]: D2, [OTHER]: D0 });
+    w = await week(27, { approve: true });
+    const p27 = prodLaw(PARENT);
+    check('子が新しくなった → 第四十八条・第四十九条とも施行規則に付く・古い組は控えから消える（附則の旧番号では止めない）', w.a && w.a.code === 0 && ruleOn49(p27) && p27.articles['48'] && p27.articles['48'][0].candidates.some((c) => c.law_id === RULE && c.article === '1') && !(readR2J('update_state/delegations/state.json').stale || []).length, JSON.stringify(p27 && p27.articles) + (w.a ? w.a.out.slice(-300) : '') + JSON.stringify(w.m && w.m.review));
+  }
+
   fs.rmSync(TMP, { recursive: true, force: true });
   console.log(`\n${pass} 通過 / ${fail} 失敗`);
   process.exit(fail ? 1 : 0);

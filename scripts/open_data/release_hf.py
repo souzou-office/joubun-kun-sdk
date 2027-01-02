@@ -30,6 +30,8 @@ SHRINK_LIMIT = 0.05
 DEFAULT_REPO = 'souzou-office/joubun-kun-law-data'
 SITE = 'https://joubun-kun.com/'
 GAVEL = 'https://github.com/souzou-office/joubun-kun-sdk'
+MCP = 'https://mcp.joubun-kun.com'
+CONTACT = 'https://joubun-kun.com/privacy'   # 問い合わせ先の書いてあるページ
 # データの名前 → 画面の説明（Hugging Face のデータセットの「configs」に 1 つずつ出す）
 TITLES = {
     'laws': '法令 1 本 1 行（台帳の書誌＋目次）',
@@ -90,17 +92,24 @@ def dataset_card(m, repo):
         f'[条文くん]({SITE})（司法書士法人そうぞう）が検索と条文ページに使っている法令データの写しです。'
         'データベースの中身を見せるために公開しています（完成品ではありません）。'
         'データが変わった週に新しい版を上げます。版の名前はタグ（例 `2026-11-09`）で、前の版も履歴に残ります。\n\n'
+        f'**自分で組み立てなくても使えます。** Claude などの AI に MCP（`{MCP}`）をつなぐと、このデータをもとに、相談の文から条文・通達・判例を探せます（無料で月 10 回から）。'
+        f'ブラウザで使うときは [条文くん]({SITE}) へ。\n\n'
         f"- 版: **{m.get('release')}**（法令は e-Gov法令検索の {str(as_of)[:10] or '—'} 時点）\n"
         f'- 形の説明・入っていないもの・作り方のコード: [条文くん Gavel]({GAVEL})（`SCHEMA.md`・`KNOWN_GAPS.md`）\n'
         '- 件数とファイルの sha256: `MANIFEST.json`\n\n'
         '| データ | 中身 | 件数 |\n|---|---|---:|\n' + rows +
         '\n## ライセンスと出典\n\n'
-        '加工データは CC BY 4.0 です。使うときは次のように表示してください。\n\n'
-        f"> 出典: e-Gov法令検索（デジタル庁）。条文くん（司法書士法人そうぞう）が加工 https://huggingface.co/datasets/{repo} （{m.get('release')} 版）\n\n"
+        '加工データは CC BY 4.0 です。公開・配布するときは、次のように表示してください（リンクは条文くんに付けてください）。\n\n'
+        f"> 出典: e-Gov法令検索（デジタル庁）。条文くん（司法書士法人そうぞう）が加工 {SITE} （{m.get('release')} 版）\n\n"
         '法令の本文の出典は e-Gov法令検索（デジタル庁）です。\n'
         + ('紐付け（`links`）の先の資料は、国税庁（通達・質疑応答事例）・国税不服審判所（裁決）・裁判所（判例）の公開情報です。本文は入れていないので、原文の URL から読んでください。'
            '判例の今の条への付け直しは、名古屋大学「法令XMLデータ」（佐野智也・外山勝彦・増田知子、CC BY 4.0 https://doi.org/10.18999/2014084）の改正の経過に基づきます。\n'
            if 'links' in files else '')
+        # お願いは CC BY の条件ではない（条件を足すと CC BY でなくなる）ので、任意と分かるように書く
+        + '\n## 使ってくださる方へのお願い（任意）\n\n'
+        '- 条文を画面に出すときは、`page_url`（条文くんの条文ページ）へのリンクを付けてもらえると助かります。通達・判例などの関連する資料も、そこから読めます。\n'
+        f'- 役に立ったら、このページの ♥（like）を押してください。使いみちを [Community](https://huggingface.co/datasets/{repo}/discussions) で教えてもらえると、直すところを決める参考になります。\n'
+        f'- 仕事での利用や組み込みの相談は、[条文くんの問い合わせ先]({CONTACT})（司法書士法人そうぞう）へ。\n'
     )
 
 

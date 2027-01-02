@@ -116,6 +116,8 @@ check('初めての版: データセットを非公開で作り、1 つのコミ
 card = api.files['README.md'].decode('utf-8')
 check('データセットの説明: CC BY 4.0・日本語・データごとの configs・件数・出典・条文くんへのリンク',
       'license: cc-by-4.0' in card and '- ja' in card and 'config_name: articles' in card and 'data/articles.jsonl.gz' in card and '500,000' in card and '出典: e-Gov法令検索' in card and R.SITE in card)
+check('データセットの説明: 出典の例のリンクは条文くん・page_url と like のお願いは任意・MCP の案内',
+      f'が加工 {R.SITE} （' in card and 'お願い（任意）' in card and '`page_url`' in card and '♥' in card and R.MCP in card and R.CONTACT in card)
 
 # 変わっていなければ版を増やさない
 make_local(root, '2026-11-16', {'laws': 9000, 'articles': 500000})
